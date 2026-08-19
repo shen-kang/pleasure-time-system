@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumRollingPoints } from "./calculations";
+import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
 
 test("one hour at focus 10 and rate 4 earns 10 points and 40 minutes", () => {
   const result = calculateActivityRewards(3600, 10, 4);
@@ -36,6 +36,31 @@ test("rolling thirty days includes today and the previous twenty-nine calendar d
     { created_at: new Date(2026, 6, 20, 23, 59, 59).toISOString(), points: 999 },
   ];
   assert.equal(sumRollingPoints(records, 30, now), 2400);
+});
+
+test("a completed rolling goal starts a fresh points round", () => {
+  const now = new Date(2026, 7, 20, 18, 0, 0);
+  const rewardedAt = new Date(2026, 7, 19, 12, 0, 0).toISOString();
+  const records = [
+    { created_at: new Date(2026, 7, 18, 8).toISOString(), points: 500 },
+    { created_at: new Date(2026, 7, 19, 11, 59, 59).toISOString(), points: 60 },
+    { created_at: rewardedAt, points: 999 },
+    { created_at: new Date(2026, 7, 19, 13).toISOString(), points: 40 },
+    { created_at: new Date(2026, 7, 20, 8).toISOString(), points: 20 },
+  ];
+
+  assert.equal(sumGoalRoundPoints(records, 7, rewardedAt, now), 60);
+});
+
+test("goal rounds still discard points outside their rolling window", () => {
+  const now = new Date(2026, 7, 20, 18, 0, 0);
+  const records = [
+    { created_at: new Date(2026, 7, 13, 0).toISOString(), points: 560 },
+    { created_at: new Date(2026, 7, 14, 0).toISOString(), points: 80 },
+    { created_at: new Date(2026, 7, 21, 0).toISOString(), points: 999 },
+  ];
+
+  assert.equal(sumGoalRoundPoints(records, 7, undefined, now), 80);
 });
 
 test("goal bonuses use the fixed target percentage and the user's reward rate", () => {

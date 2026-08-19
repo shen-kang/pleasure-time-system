@@ -118,10 +118,14 @@ set search_path = ''
 as $$
 declare
   v_user_id uuid := auth.uid();
-  v_today date := (now() at time zone 'Asia/Shanghai')::date;
+  v_now timestamptz := now();
+  v_today date := (v_now at time zone 'Asia/Shanghai')::date;
   v_reward_rate numeric(8, 2);
   v_current_points numeric(12, 4);
-  v_last_award_date date;
+  v_last_awarded_at timestamptz;
+  v_window_started_at timestamptz;
+  v_can_claim boolean;
+  v_period_key text;
   v_goal record;
 begin
   if v_user_id is null then
@@ -146,21 +150,42 @@ begin
         ('rolling365'::text, 365, 29200::numeric, 0.10::numeric)
       ) as goals(reward_type, window_days, target_points, bonus_rate)
   loop
-    select coalesce(sum(records.points), 0)
-      into v_current_points
-      from public.activity_records as records
-     where records.user_id = v_user_id
-       and (records.created_at at time zone 'Asia/Shanghai')::date
-           between v_today - (v_goal.window_days - 1) and v_today;
-
-    select max((rewards.awarded_at at time zone 'Asia/Shanghai')::date)
-      into v_last_award_date
+    select max(rewards.awarded_at)
+      into v_last_awarded_at
       from public.goal_rewards as rewards
      where rewards.user_id = v_user_id
        and rewards.reward_type = v_goal.reward_type;
 
-    if v_current_points >= v_goal.target_points
-       and (v_last_award_date is null or v_today - v_last_award_date >= v_goal.window_days) then
+    if v_goal.reward_type = 'daily' then
+      select coalesce(sum(records.points), 0)
+        into v_current_points
+        from public.activity_records as records
+       where records.user_id = v_user_id
+         and (records.created_at at time zone 'Asia/Shanghai')::date = v_today
+         and records.created_at <= v_now;
+
+      v_can_claim := v_last_awarded_at is null
+        or (v_last_awarded_at at time zone 'Asia/Shanghai')::date < v_today;
+      v_period_key := v_today::text;
+    else
+      v_window_started_at :=
+        (v_today - (v_goal.window_days - 1))::timestamp at time zone 'Asia/Shanghai';
+
+      -- A rolling reward starts a fresh round immediately after it is awarded.
+      select coalesce(sum(records.points), 0)
+        into v_current_points
+        from public.activity_records as records
+       where records.user_id = v_user_id
+         and records.created_at >= v_window_started_at
+         and records.created_at <= v_now
+         and (v_last_awarded_at is null or records.created_at > v_last_awarded_at);
+
+      v_can_claim := true;
+      v_period_key := v_goal.reward_type || '-'
+        || pg_catalog.to_char(v_now at time zone 'UTC', 'YYYYMMDDHH24MISSUS');
+    end if;
+
+    if v_current_points >= v_goal.target_points and v_can_claim then
       return query
       insert into public.goal_rewards (
         user_id, reward_type, window_days, target_points, bonus_rate,
@@ -174,7 +199,7 @@ begin
         round(v_goal.target_points * v_goal.bonus_rate, 4),
         v_reward_rate,
         round(v_goal.target_points * v_goal.bonus_rate * v_reward_rate, 4),
-        v_today::text
+        v_period_key
       )
       returning *;
     end if;

@@ -41,6 +41,25 @@ export function sumRollingPoints(records: PointRecord[], days: number, now = new
     .reduce((total, record) => total + record.points, 0);
 }
 
+export function sumGoalRoundPoints(
+  records: PointRecord[],
+  days: number,
+  latestRewardAt?: string,
+  now = new Date(),
+) {
+  const rollingStart = startOfDay(addDays(now, -(days - 1)));
+  const rewardStart = latestRewardAt ? parseISO(latestRewardAt) : null;
+  const start = rewardStart && isAfter(rewardStart, rollingStart) ? rewardStart : rollingStart;
+
+  return records
+    .filter(record => {
+      const createdAt = parseISO(record.created_at);
+      const startsThisRound = rewardStart ? isAfter(createdAt, start) : !isAfter(start, createdAt);
+      return startsThisRound && !isAfter(createdAt, now);
+    })
+    .reduce((total, record) => total + Number(record.points), 0);
+}
+
 export function calculateGoalBonus(targetPoints: number, bonusRate: number, entertainmentMinutesPerPoint: number) {
   const bonusPoints = targetPoints * bonusRate;
   return {

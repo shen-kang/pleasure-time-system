@@ -1,13 +1,13 @@
 "use client";
 
-import { addDays, differenceInCalendarDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
+import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
 import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase, hasSupabaseConfig } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
-import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumRollingPoints } from "@/lib/calculations";
+import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
 
 const DAILY_TARGET = 80;
 const ROLLING_WEEK_DAYS = 7;
@@ -53,27 +53,50 @@ function formatElapsed(totalSeconds: number) {
 function elapsedSeconds(startedAt: string, endedAt = Date.now()) {
   return Math.max(0, Math.floor((endedAt - parseISO(startedAt).getTime()) / 1000));
 }
-function playCue(kind: TimerKind, enabled: boolean) {
+let cueAudioContext: AudioContext | null = null;
+
+function unlockAudio(enabled: boolean) {
   if (!enabled || typeof window === "undefined") return;
   const AudioContextCtor = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioContextCtor) return;
-  const context = new AudioContextCtor();
-  const notes = kind === "activity" ? [523.25, 659.25, 783.99] : [246.94, 196, 164.81];
-  const start = context.currentTime;
-  notes.forEach((frequency, index) => {
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    const noteStart = start + index * 0.09;
-    oscillator.type = kind === "activity" ? "sine" : "triangle";
-    oscillator.frequency.setValueAtTime(frequency, noteStart);
-    gain.gain.setValueAtTime(0.0001, noteStart);
-    gain.gain.exponentialRampToValueAtTime(kind === "activity" ? 0.12 : 0.075, noteStart + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.16);
-    oscillator.connect(gain).connect(context.destination);
-    oscillator.start(noteStart);
-    oscillator.stop(noteStart + 0.18);
-  });
-  window.setTimeout(() => context.close().catch(() => undefined), 700);
+  if (!AudioContextCtor) return null;
+  cueAudioContext ??= new AudioContextCtor();
+
+  if (cueAudioContext.state !== "running") void cueAudioContext.resume().catch(() => undefined);
+
+  // iOS Safari only unlocks Web Audio when a source starts during a direct tap.
+  const source = cueAudioContext.createBufferSource();
+  const gain = cueAudioContext.createGain();
+  gain.gain.value = 0;
+  source.buffer = cueAudioContext.createBuffer(1, 1, cueAudioContext.sampleRate);
+  source.connect(gain).connect(cueAudioContext.destination);
+  source.start();
+  return cueAudioContext;
+}
+
+function playCue(kind: TimerKind, enabled: boolean) {
+  const context = unlockAudio(enabled);
+  if (!context) return;
+
+  const scheduleNotes = () => {
+    const notes = kind === "activity" ? [523.25, 659.25, 783.99] : [246.94, 196, 164.81];
+    const start = context.currentTime + 0.01;
+    notes.forEach((frequency, index) => {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const noteStart = start + index * 0.09;
+      oscillator.type = kind === "activity" ? "sine" : "triangle";
+      oscillator.frequency.setValueAtTime(frequency, noteStart);
+      gain.gain.setValueAtTime(0.0001, noteStart);
+      gain.gain.exponentialRampToValueAtTime(kind === "activity" ? 0.12 : 0.075, noteStart + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.16);
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start(noteStart);
+      oscillator.stop(noteStart + 0.18);
+    });
+  };
+
+  if (context.state === "running") scheduleNotes();
+  else void context.resume().then(scheduleNotes).catch(() => undefined);
 }
 function contrastTextColor(hex: string) {
   const value = hex.replace("#", "");
@@ -342,28 +365,25 @@ export default function Home() {
   const rolling365Points = useMemo(() => sumRollingPoints(records, 365), [records]);
 
   const goalProgress = useMemo(() => {
-    const pointsByType: Record<GoalRewardType, number> = {
-      daily: totals.todayPoints,
-      rolling7: rolling7Points,
-      rolling30: rolling30Points,
-      rolling365: rolling365Points,
-    };
-    const today = startOfDay(new Date());
     return GOAL_DEFINITIONS.map(goal => {
       const latestReward = goalRewards.find(reward => reward.reward_type === goal.type);
-      const nextEligibleAt = latestReward ? addDays(startOfDay(parseISO(latestReward.awarded_at)), goal.days) : null;
-      const daysUntilEligible = nextEligibleAt ? Math.max(0, differenceInCalendarDays(nextEligibleAt, today)) : 0;
+      const dailyClaimed = goal.type === "daily"
+        && Boolean(latestReward)
+        && isSameDay(parseISO(latestReward!.awarded_at), new Date());
+      const currentPoints = goal.type === "daily"
+        ? totals.todayPoints
+        : sumGoalRoundPoints(records, goal.days, latestReward?.awarded_at);
       const previewBonus = calculateGoalBonus(goal.targetPoints, goal.bonusRate, rewardRate);
       return {
         ...goal,
-        currentPoints: pointsByType[goal.type],
+        currentPoints,
         latestReward,
-        daysUntilEligible,
+        dailyClaimed,
         bonusPoints: previewBonus.bonusPoints,
         earnedMinutes: previewBonus.earnedMinutes,
       };
     });
-  }, [goalRewards, rewardRate, rolling30Points, rolling365Points, rolling7Points, totals.todayPoints]);
+  }, [goalRewards, records, rewardRate, totals.todayPoints]);
 
   const targetGap = useMemo(() => {
     const weekGap = Number((rolling7Points - ROLLING_WEEK_TARGET).toFixed(1));
@@ -503,6 +523,7 @@ export default function Home() {
 
   async function finishActivityTimer() {
     if (!activeTimer || activeTimer.kind !== "activity" || !pendingStopAt || timerAction || !supabase || !userId) return;
+    unlockAudio(soundEnabled);
     const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()));
     if (seconds > 86400) { showToast("单次活动计时最多24小时", "error"); return; }
     const reward = calculateActivityRewards(seconds, focusScore, rewardRate);
@@ -536,6 +557,7 @@ export default function Home() {
 
   async function finishEntertainmentTimer() {
     if (!activeTimer || activeTimer.kind !== "entertainment" || timerAction || !supabase || !userId) return;
+    unlockAudio(soundEnabled);
     const endedAt = new Date().toISOString();
     const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(endedAt).getTime()));
     if (seconds > 86400) { showToast("单次娱乐计时最多24小时", "error"); return; }
@@ -551,6 +573,7 @@ export default function Home() {
       const cleared = await clearTimer(activeTimer.id);
       if (!cleared) return;
       if (!error) setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
+      playCue("entertainment", soundEnabled);
       showToast(`本次娱乐 ${formatMinutes(amount)} 分钟`);
     } catch {
       showToast("网络连接失败，娱乐时间尚未结算", "error");
@@ -579,6 +602,7 @@ export default function Home() {
 
   function handleSoundToggle() {
     const next = !soundEnabled;
+    if (next) playCue("activity", true);
     setSoundEnabled(next);
     writeLocal(soundStorageKey, next);
     void persistSettings(rewardRate, theme, next);
@@ -605,6 +629,7 @@ export default function Home() {
 
   async function addRecord() {
     if (saving) return;
+    unlockAudio(soundEnabled);
     const h = clampNumber(Math.floor(Number(hours)), 0, 24), m = clampNumber(Math.floor(Number(minutes)), 0, 59);
     if (!selectedCat) { showToast("请先选择项目", "error"); return; }
     if (h === 0 && m === 0) { showToast("请填写时间", "error"); return; }
@@ -627,6 +652,7 @@ export default function Home() {
       }
       const claimedRewards = await claimGoalRewards();
       setRecords(current => [item, ...current.filter(record => record.id !== item.id)]);
+      playCue("activity", soundEnabled);
       const bonusMinutes = claimedRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
       showToast(bonusMinutes > 0
         ? `记录成功！活动 +${formatMinutes(item.earned_minutes)} 分钟，目标奖励 +${formatMinutes(bonusMinutes)} 分钟`
@@ -640,6 +666,7 @@ export default function Home() {
 
   async function addSpend() {
     if (saving) return;
+    unlockAudio(soundEnabled);
     const rawAmount = Math.floor(Number(spendMinutes));
     if (!Number.isFinite(rawAmount) || rawAmount <= 0) { showToast("请输入正确的分钟数", "error"); return; }
     const amount = clampNumber(rawAmount, 1, 1440);
@@ -652,6 +679,7 @@ export default function Home() {
         if (error) { showToast(`保存失败：${error.message}`, "error"); return; }
       }
       setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
+      playCue("entertainment", soundEnabled);
       setSpendMinutes("");
       showToast("消耗 " + amount + " 分钟娱乐时间");
     } catch {
@@ -869,34 +897,34 @@ export default function Home() {
             <div className="divide-y divide-line/70">
               {goalProgress.map(goal => {
                 const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
-                const coolingDown = goal.daysUntilEligible > 0 && goal.latestReward;
                 const reached = goal.currentPoints >= goal.targetPoints;
-                const displayedMinutes = coolingDown ? Number(goal.latestReward?.earned_minutes || 0) : goal.earnedMinutes;
+                const displayedMinutes = goal.dailyClaimed ? Number(goal.latestReward?.earned_minutes || 0) : goal.earnedMinutes;
+                const hasStartedNewRound = goal.type !== "daily" && Boolean(goal.latestReward);
                 return (
                   <div key={goal.type} className="py-4 first:pt-0 last:pb-0">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-3">
-                        <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${coolingDown ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{coolingDown ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
+                        <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${goal.dailyClaimed ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{goal.dailyClaimed ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <p className="font-semibold text-slate-100">{goal.label}</p>
                             <span className="text-xs font-semibold text-slate-500">奖励 {Math.round(goal.bonusRate * 100)}%</span>
                           </div>
-                          <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} 基础积分</p>
+                          <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} {goal.type === "daily" ? "今日积分" : "本轮积分"}</p>
                         </div>
                       </div>
                       <div className="shrink-0 text-right">
-                        <p className={`text-sm font-semibold tabular-nums ${coolingDown ? "text-emerald-400" : "text-aqua"}`}>+{formatMinutes(goal.bonusPoints)} 分</p>
+                        <p className={`text-sm font-semibold tabular-nums ${goal.dailyClaimed ? "text-emerald-400" : "text-aqua"}`}>+{formatMinutes(goal.bonusPoints)} 分</p>
                         <p className="mt-1 text-xs tabular-nums text-slate-500">+{formatRewardHours(displayedMinutes)} 小时</p>
                       </div>
                     </div>
                     <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
-                      <div className={`h-full rounded-full transition-[width] ${coolingDown ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
+                      <div className={`h-full rounded-full transition-[width] ${goal.dailyClaimed ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
                     </div>
                     <div className="mt-2 flex items-center justify-between gap-3 text-xs">
-                      <span className="text-slate-500">{reached ? "已达到基础积分要求" : `还差 ${formatMinutes(goal.targetPoints - goal.currentPoints)} 分`}</span>
-                      <span className={coolingDown ? "text-emerald-400" : reached && !goalSchemaReady ? "text-coral" : "text-slate-500"}>
-                        {coolingDown ? `${goal.daysUntilEligible} 天后可再领取` : reached ? goalSchemaReady ? "自动发放中" : "等待数据库升级" : "未达标"}
+                      <span className="text-slate-500">{goal.dailyClaimed ? "今日奖励已领取" : reached ? "已达到本轮积分要求" : `还差 ${formatMinutes(goal.targetPoints - goal.currentPoints)} 分`}</span>
+                      <span className={goal.dailyClaimed ? "text-emerald-400" : reached && !goalSchemaReady ? "text-coral" : "text-slate-500"}>
+                        {goal.dailyClaimed ? "明日开始新一轮" : reached ? goalSchemaReady ? "自动发放中" : "等待数据库升级" : hasStartedNewRound ? "新一轮进行中" : "未达标"}
                       </span>
                     </div>
                   </div>
