@@ -1,6 +1,3 @@
- // Default categories for new users
- export const defaultCategories = ["投资", "套利", "健身", "羽毛球", "阅读"] as const;
- 
  // Predefined color palette for user-created categories
  export const colorPalette = [
    "#0EA5A4", "#F9735B", "#16A34A", "#2563EB", "#D9467A",
@@ -13,9 +10,10 @@
    name: string;
    color: string;
    created_at: string;
+   archived_at?: string | null;
  };
  
- export type ActivityRecord = {
+export type ActivityRecord = {
    id: string;
    user_id?: string;
    profile_id: string;
@@ -26,6 +24,7 @@
    focus_score: number;
    points: number;
    earned_minutes: number;
+   duration_seconds?: number | null;
    created_at: string;
  };
  
@@ -34,7 +33,46 @@
    user_id?: string;
    profile_id: string;
    minutes: number;
+   duration_seconds?: number | null;
    created_at: string;
+ };
+
+ export type TimerKind = "activity" | "entertainment";
+
+ export type ActiveTimer = {
+   id: string;
+   user_id: string;
+   kind: TimerKind;
+   category: string | null;
+   started_at: string;
+   is_running: boolean;
+   created_at: string;
+ };
+
+ export type ThemeMode = "dark" | "light";
+
+ export type UserSettings = {
+   user_id: string;
+   entertainment_minutes_per_point: number;
+   theme: ThemeMode;
+   sound_enabled: boolean;
+   updated_at: string;
+ };
+
+ export type GoalRewardType = "daily" | "rolling7" | "rolling30" | "rolling365";
+
+ export type GoalReward = {
+   id: string;
+   user_id: string;
+   reward_type: GoalRewardType;
+   window_days: number;
+   target_points: number;
+   bonus_rate: number;
+   bonus_points: number;
+   entertainment_minutes_per_point: number;
+   earned_minutes: number;
+   period_key: string;
+   awarded_at: string;
  };
  
  export type Period = "week" | "month" | "year";

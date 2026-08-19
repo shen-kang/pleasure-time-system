@@ -1,24 +1,33 @@
 "use client";
 
-import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfMonth, startOfWeek, startOfYear } from "date-fns";
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, Flame, LogOut, Plus, Settings, Sparkles, Trash2, Wifi, WifiOff } from "lucide-react";
+import { addDays, differenceInCalendarDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase, hasSupabaseConfig } from "@/lib/supabase";
-import { ActivityRecord, colorPalette, EntertainmentSpend, Period, UserCategory } from "@/lib/types";
+import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
+import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumRollingPoints } from "@/lib/calculations";
 
 const DAILY_TARGET = 80;
+const ROLLING_WEEK_DAYS = 7;
+const ROLLING_MONTH_DAYS = 30;
+const ROLLING_WEEK_TARGET = DAILY_TARGET * ROLLING_WEEK_DAYS;
+const ROLLING_MONTH_TARGET = DAILY_TARGET * ROLLING_MONTH_DAYS;
+const DEFAULT_REWARD_RATE = 4;
 const recordStoragePrefix = "pleasure-records-";
 const spendStoragePrefix = "pleasure-spends-";
+const goalRewardStoragePrefix = "pleasure-goal-rewards-";
+const soundStorageKey = "pleasure-sounds-enabled";
+const themeStorageKey = "pleasure-theme";
 const chartTooltipStyle = {
-  backgroundColor: "#171A18",
-  border: "1px solid #343936",
+  backgroundColor: "rgb(var(--panel-rgb))",
+  border: "1px solid rgb(var(--line-rgb))",
   borderRadius: 8,
   boxShadow: "0 12px 30px rgba(0, 0, 0, 0.28)",
 };
-const chartLabelStyle = { color: "#D1D5DB" };
-const chartTick = { fill: "#9CA3AF", fontSize: 11 };
+const chartLabelStyle = { color: "rgb(var(--slate-300-rgb))" };
+const chartTick = { fill: "rgb(var(--slate-400-rgb))", fontSize: 11 };
 
 function readLocal<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
@@ -33,23 +42,71 @@ function writeLocal(key: string, value: unknown) {
 function decimalHours(hours: number, minutes: number) { return hours + minutes / 60; }
 function clampNumber(value: number, min: number, max: number) { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
+function formatRewardHours(minutes: number) { return Number((minutes / 60).toFixed(2)).toLocaleString("zh-CN", { maximumFractionDigits: 2 }); }
+function formatElapsed(totalSeconds: number) {
+  const safeSeconds = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const seconds = safeSeconds % 60;
+  return [hours, minutes, seconds].map(value => String(value).padStart(2, "0")).join(":");
+}
+function elapsedSeconds(startedAt: string, endedAt = Date.now()) {
+  return Math.max(0, Math.floor((endedAt - parseISO(startedAt).getTime()) / 1000));
+}
+function playCue(kind: TimerKind, enabled: boolean) {
+  if (!enabled || typeof window === "undefined") return;
+  const AudioContextCtor = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextCtor) return;
+  const context = new AudioContextCtor();
+  const notes = kind === "activity" ? [523.25, 659.25, 783.99] : [246.94, 196, 164.81];
+  const start = context.currentTime;
+  notes.forEach((frequency, index) => {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const noteStart = start + index * 0.09;
+    oscillator.type = kind === "activity" ? "sine" : "triangle";
+    oscillator.frequency.setValueAtTime(frequency, noteStart);
+    gain.gain.setValueAtTime(0.0001, noteStart);
+    gain.gain.exponentialRampToValueAtTime(kind === "activity" ? 0.12 : 0.075, noteStart + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.16);
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start(noteStart);
+    oscillator.stop(noteStart + 0.18);
+  });
+  window.setTimeout(() => context.close().catch(() => undefined), 700);
+}
 function contrastTextColor(hex: string) {
   const value = hex.replace("#", "");
   if (value.length !== 6) return "#FFFFFF";
   const [r, g, b] = [0, 2, 4].map(offset => Number.parseInt(value.slice(offset, offset + 2), 16));
   return (r * 299 + g * 587 + b * 114) / 1000 > 156 ? "#111513" : "#FFFFFF";
 }
-function diffDays(a: Date, b: Date) { return Math.floor((a.getTime() - b.getTime()) / 86400000); }
-function periodStart(period: Period) { const n = new Date(); if (period === "week") return startOfWeek(n, { weekStartsOn: 1 }); if (period === "month") return startOfMonth(n); return startOfYear(n); }
+function fallbackCategoryColor(name: string) {
+  const hash = Array.from(name).reduce((total, character) => total + character.charCodeAt(0), 0);
+  return colorPalette[hash % colorPalette.length];
+}
+function periodStart(period: Period) {
+  const now = new Date();
+  if (period === "week") return startOfDay(addDays(now, -(ROLLING_WEEK_DAYS - 1)));
+  if (period === "month") return startOfDay(addDays(now, -(ROLLING_MONTH_DAYS - 1)));
+  return startOfYear(now);
+}
 function chartLabel(date: Date, period: Period) {
   if (period === "week") return ["日","一","二","三","四","五","六"][date.getDay()];
   if (period === "month") return format(date, "MM/dd");
   return format(date, "MM月");
 }
+function mergeGoalRewards(current: GoalReward[], incoming: GoalReward[]) {
+  return Array.from(new Map([...incoming, ...current].map(reward => [reward.id, reward])).values())
+    .sort((a, b) => parseISO(b.awarded_at).getTime() - parseISO(a.awarded_at).getTime());
+}
+function goalRewardLabel(type: GoalRewardType) {
+  return GOAL_DEFINITIONS.find(goal => goal.type === type)?.label || "目标奖励";
+}
 
 type HistoryItem = {
   id: string;
-  kind: "activity" | "spend";
+  kind: "activity" | "spend" | "reward";
   created_at: string;
   category?: string;
   hours?: number;
@@ -58,6 +115,9 @@ type HistoryItem = {
   points?: number;
   earned_minutes?: number;
   amount?: number;
+  duration_seconds?: number | null;
+  reward_type?: GoalRewardType;
+  bonus_points?: number;
 };
 
 export default function Home() {
@@ -86,6 +146,8 @@ export default function Home() {
   const [categories, setCategories] = useState<UserCategory[]>([]);
   const [records, setRecords] = useState<ActivityRecord[]>([]);
   const [spends, setSpends] = useState<EntertainmentSpend[]>([]);
+  const [goalRewards, setGoalRewards] = useState<GoalReward[]>([]);
+  const [activeTimer, setActiveTimer] = useState<ActiveTimer | null>(null);
   const [selectedCat, setSelectedCat] = useState("");
   const [hours, setHours] = useState("1");
   const [minutes, setMinutes] = useState("0");
@@ -101,6 +163,18 @@ export default function Home() {
   const [displayCount, setDisplayCount] = useState(10);
   const [saving, setSaving] = useState<"activity" | "spend" | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [timerAction, setTimerAction] = useState<"starting" | "finishing" | null>(null);
+  const [pendingStopAt, setPendingStopAt] = useState<string | null>(null);
+  const [timerNow, setTimerNow] = useState(() => Date.now());
+  const [timerSchemaReady, setTimerSchemaReady] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [rewardRate, setRewardRate] = useState(DEFAULT_REWARD_RATE);
+  const [rewardRateInput, setRewardRateInput] = useState(String(DEFAULT_REWARD_RATE));
+  const [settingsSchemaReady, setSettingsSchemaReady] = useState(true);
+  const [goalSchemaReady, setGoalSchemaReady] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const goalClaimInFlight = useRef(false);
 
   // ---------- toast ----------
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
@@ -109,57 +183,122 @@ export default function Home() {
     setTimeout(() => setToast(null), 2200);
   }
 
-  // ---------- load categories ----------
- useEffect(() => {
-   const catClient = supabase;
-   if (!userId || !catClient) return;
-   const uid = userId;
-   (async () => {
-     const { data } = await catClient.from("categories").select("*").eq("user_id", uid).order("created_at");
-     if (data && data.length > 0) {
-       setCategories(data);
-     } else {
-       const defaults: UserCategory[] = colorPalette.slice(0, 5).map((c, i) => ({
-         id: crypto.randomUUID(), name: ["投资","套利","健身","羽毛球","阅读"][i], color: c, created_at: new Date().toISOString(),
-       }));
-       await catClient.from("categories").insert(defaults.map(d => ({ ...d, user_id: uid })));
-       setCategories(defaults);
-     }
-   })();
-  }, [userId]);
+  useEffect(() => {
+    setSoundEnabled(readLocal(soundStorageKey, true));
+    setTheme(readLocal<ThemeMode>(themeStorageKey, "dark"));
+  }, []);
 
-  useEffect(() => { if (categories.length > 0 && !selectedCat) setSelectedCat(categories[0].name); }, [categories]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    themeMeta?.setAttribute("content", theme === "dark" ? "#0D0F0E" : "#F4F7F5");
+    writeLocal(themeStorageKey, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (!activeTimer) return;
+    setTimerNow(Date.now());
+    const interval = window.setInterval(() => setTimerNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [activeTimer]);
+
+  useEffect(() => {
+    if (!activeTimer) setPendingStopAt(null);
+  }, [activeTimer]);
+
+  useEffect(() => {
+    if (categories.length === 0) setSelectedCat("");
+    else if (!categories.some(category => category.name === selectedCat)) setSelectedCat(categories[0].name);
+  }, [categories, selectedCat]);
+
+  const claimGoalRewards = useCallback(async () => {
+    if (!supabase || !userId || goalClaimInFlight.current) return [] as GoalReward[];
+    goalClaimInFlight.current = true;
+    try {
+      const { data, error } = await supabase.rpc("claim_goal_rewards");
+      if (error) {
+        const missingSchema = ["42P01", "42883", "PGRST202"].includes(error.code)
+          || error.message.toLowerCase().includes("goal_rewards")
+          || error.message.toLowerCase().includes("claim_goal_rewards");
+        if (missingSchema) setGoalSchemaReady(false);
+        return [];
+      }
+      const claimed = (data || []) as GoalReward[];
+      setGoalSchemaReady(true);
+      if (claimed.length > 0) setGoalRewards(current => mergeGoalRewards(current, claimed));
+      return claimed;
+    } finally {
+      goalClaimInFlight.current = false;
+    }
+  }, [userId]);
 
   // ---------- load records ----------
   useEffect(() => {
     const rk = recordStoragePrefix + (userId || "local");
     const sk = spendStoragePrefix + (userId || "local");
-    setRecords(readLocal(rk, [])); setSpends(readLocal(sk, []));
+    const gk = goalRewardStoragePrefix + (userId || "local");
+    setRecords(readLocal(rk, [])); setSpends(readLocal(sk, [])); setGoalRewards(readLocal(gk, []));
    const recClient = supabase;
    if (!recClient || !userId) return;
    setSyncState("cloud");
    const uid = userId;
 
    const load = async () => {
-     const [{ data: rd }, { data: sd }] = await Promise.all([
+     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { data: settingsData, error: settingsError }, { data: goalData, error: goalError }] = await Promise.all([
        recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+       recClient.from("active_timers").select("*").eq("user_id", uid).eq("is_running", true).maybeSingle(),
+       recClient.from("categories").select("*").eq("user_id", uid).is("archived_at", null).order("created_at"),
+       recClient.from("user_settings").select("*").eq("user_id", uid).maybeSingle(),
+       recClient.from("goal_rewards").select("*").eq("user_id", uid).order("awarded_at", { ascending: false }),
      ]);
       if (rd) { setRecords(rd as ActivityRecord[]); writeLocal(rk, rd); }
       if (sd) { setSpends(sd as EntertainmentSpend[]); writeLocal(sk, sd); }
+      if (!timerError) { setActiveTimer((td as ActiveTimer | null) ?? null); setTimerSchemaReady(true); }
+      else if (timerError.code === "42P01" || timerError.message.toLowerCase().includes("active_timers")) setTimerSchemaReady(false);
+      if (cd) setCategories(cd as UserCategory[]);
+      if (!goalError) {
+        const loadedRewards = (goalData || []) as GoalReward[];
+        setGoalRewards(loadedRewards); writeLocal(gk, loadedRewards);
+        setGoalSchemaReady(true);
+        await claimGoalRewards();
+      } else if (["42P01", "PGRST205"].includes(goalError.code) || goalError.message.toLowerCase().includes("goal_rewards")) {
+        setGoalSchemaReady(false);
+      }
+      if (!settingsError) {
+        setSettingsSchemaReady(true);
+        if (settingsData) {
+          const settings = settingsData as UserSettings;
+          const rate = Number(settings.entertainment_minutes_per_point);
+          setRewardRate(rate); setRewardRateInput(String(rate));
+          setTheme(settings.theme); setSoundEnabled(settings.sound_enabled);
+          writeLocal(soundStorageKey, settings.sound_enabled);
+        } else {
+          await recClient.from("user_settings").insert({
+            user_id: uid, entertainment_minutes_per_point: DEFAULT_REWARD_RATE,
+            theme: "dark", sound_enabled: true,
+          });
+        }
+      } else if (settingsError.code === "42P01" || settingsError.message.toLowerCase().includes("user_settings")) setSettingsSchemaReady(false);
     };
     load();
 
     const channel = recClient.channel(`pleasure-${userId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "activity_records", filter: `user_id=eq.${userId}` }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "entertainment_spends", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "active_timers", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "categories", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "goal_rewards", filter: `user_id=eq.${userId}` }, load)
       .subscribe();
     return () => { recClient.removeChannel(channel); };
-  }, [userId]);
+  }, [claimGoalRewards, userId]);
 
   // ---------- persist to localStorage ----------
   useEffect(() => { writeLocal(recordStoragePrefix + (userId || "local"), records); }, [records, userId]);
   useEffect(() => { writeLocal(spendStoragePrefix + (userId || "local"), spends); }, [spends, userId]);
+  useEffect(() => { writeLocal(goalRewardStoragePrefix + (userId || "local"), goalRewards); }, [goalRewards, userId]);
 
   // ---------- service worker ----------
   useEffect(() => {
@@ -171,75 +310,86 @@ export default function Home() {
 
   // ---------- calculations ----------
   const totals = useMemo(() => {
-    const earned = records.reduce((s, i) => s + i.earned_minutes, 0);
+    const activityEarned = records.reduce((s, i) => s + Number(i.earned_minutes), 0);
+    const rewardEarned = goalRewards.reduce((s, i) => s + Number(i.earned_minutes), 0);
     const spent = spends.reduce((s, i) => s + i.minutes, 0);
     const today = records.filter(i => isSameDay(parseISO(i.created_at), new Date()));
-    return { earned, spent, balance: earned - spent, todayPoints: today.reduce((s, i) => s + i.points, 0), todayHours: today.reduce((s, i) => s + i.decimal_hours, 0) };
-  }, [records, spends]);
+    const earned = activityEarned + rewardEarned;
+    return { activityEarned, rewardEarned, earned, spent, balance: earned - spent, todayPoints: today.reduce((s, i) => s + i.points, 0), todayHours: today.reduce((s, i) => s + i.decimal_hours, 0) };
+  }, [goalRewards, records, spends]);
 
   const preview = useMemo(() => {
     const h = clampNumber(Number(hours), 0, 24), m = clampNumber(Number(minutes), 0, 59);
-    const dec = decimalHours(h, m), pts = dec * focusScore;
-    return { decimal: dec, points: pts, earned: pts * 4 };
-  }, [focusScore, hours, minutes]);
+    const result = calculateActivityRewards(h * 3600 + m * 60, focusScore, rewardRate);
+    return { decimal: result.decimalHours, points: result.points, earned: result.earnedMinutes };
+  }, [focusScore, hours, minutes, rewardRate]);
 
-  const weekPoints = useMemo(() => {
-    const start = startOfWeek(new Date(), { weekStartsOn: 1 });
-    return records.filter(r => !isAfter(start, parseISO(r.created_at))).reduce((s, r) => s + r.points, 0);
-  }, [records]);
-  const monthPoints = useMemo(() => {
-    const start = startOfMonth(new Date());
-    return records.filter(r => !isAfter(start, parseISO(r.created_at))).reduce((s, r) => s + r.points, 0);
-  }, [records]);
+  const liveElapsedSeconds = activeTimer ? elapsedSeconds(activeTimer.started_at, timerNow) : 0;
+  const settledActivitySeconds = activeTimer && pendingStopAt
+    ? Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()))
+    : liveElapsedSeconds;
+  const timerPreview = useMemo(() => {
+    const result = calculateActivityRewards(settledActivitySeconds, focusScore, rewardRate);
+    return { decimal: result.decimalHours, points: result.points, earned: result.earnedMinutes };
+  }, [focusScore, rewardRate, settledActivitySeconds]);
 
-  // v2: Daily target calculation
+  const rolling7Points = useMemo(() => {
+    return sumRollingPoints(records, ROLLING_WEEK_DAYS);
+  }, [records]);
+  const rolling30Points = useMemo(() => {
+    return sumRollingPoints(records, ROLLING_MONTH_DAYS);
+  }, [records]);
+  const rolling365Points = useMemo(() => sumRollingPoints(records, 365), [records]);
+
+  const goalProgress = useMemo(() => {
+    const pointsByType: Record<GoalRewardType, number> = {
+      daily: totals.todayPoints,
+      rolling7: rolling7Points,
+      rolling30: rolling30Points,
+      rolling365: rolling365Points,
+    };
+    const today = startOfDay(new Date());
+    return GOAL_DEFINITIONS.map(goal => {
+      const latestReward = goalRewards.find(reward => reward.reward_type === goal.type);
+      const nextEligibleAt = latestReward ? addDays(startOfDay(parseISO(latestReward.awarded_at)), goal.days) : null;
+      const daysUntilEligible = nextEligibleAt ? Math.max(0, differenceInCalendarDays(nextEligibleAt, today)) : 0;
+      const previewBonus = calculateGoalBonus(goal.targetPoints, goal.bonusRate, rewardRate);
+      return {
+        ...goal,
+        currentPoints: pointsByType[goal.type],
+        latestReward,
+        daysUntilEligible,
+        bonusPoints: previewBonus.bonusPoints,
+        earnedMinutes: previewBonus.earnedMinutes,
+      };
+    });
+  }, [goalRewards, rewardRate, rolling30Points, rolling365Points, rolling7Points, totals.todayPoints]);
+
   const targetGap = useMemo(() => {
-    const now = new Date();
-    const weekStart = startOfWeek(now, { weekStartsOn: 1 });
-    const monthStart = startOfMonth(now);
-    const daysWeek = diffDays(now, weekStart) + 1;
-    const daysMonth = diffDays(now, monthStart) + 1;
-    const weekExpected = DAILY_TARGET * daysWeek;
-    const monthExpected = DAILY_TARGET * daysMonth;
-    const weekGap = Number((weekPoints - weekExpected).toFixed(1));
-    const monthGap = Number((monthPoints - monthExpected).toFixed(1));
+    const weekGap = Number((rolling7Points - ROLLING_WEEK_TARGET).toFixed(1));
+    const monthGap = Number((rolling30Points - ROLLING_MONTH_TARGET).toFixed(1));
     const todayGap = Number((totals.todayPoints - DAILY_TARGET).toFixed(1));
-    return { weekGap, monthGap, todayGap, weekExpected, monthExpected };
-  }, [weekPoints, monthPoints, totals.todayPoints]);
+    return { weekGap, monthGap, todayGap };
+  }, [rolling7Points, rolling30Points, totals.todayPoints]);
 
   // Entertainment time calculations (takes spend minutes, converts to hours)
   const todayEntertainment = useMemo(() => {
     const now = new Date();
-    const yesterday = addDays(now, -1);
     // Today's entertainment (spend minutes converted to hours)
     const todayMins = spends
       .filter(s => isSameDay(parseISO(s.created_at), now))
       .reduce((s, i) => s + i.minutes, 0);
     const todayHours = Number((todayMins / 60).toFixed(1));
 
-    // Keep the production dashboard definition: rolling 7/30-day average, excluding today.
-    const weekStart = addDays(now, -7);
-    const weekSpends = spends.filter(s => {
-      const d = parseISO(s.created_at);
-      return d > weekStart && d <= yesterday;
-    });
-    const weekTotalMins = weekSpends.reduce((s, i) => s + i.minutes, 0);
-    const weekAvgHours = Number((weekTotalMins / 60 / 7).toFixed(2));
-
-    const monthStart = addDays(now, -30);
-    const monthSpends = spends.filter(s => {
-      const d = parseISO(s.created_at);
-      return d > monthStart && d <= yesterday;
-    });
-    const monthTotalMins = monthSpends.reduce((s, i) => s + i.minutes, 0);
-    const monthAvgHours = Number((monthTotalMins / 60 / 30).toFixed(2));
+    const weekAvgHours = Number(calculateRollingEntertainmentAverageHours(spends, 7, now).toFixed(2));
+    const monthAvgHours = Number(calculateRollingEntertainmentAverageHours(spends, 30, now).toFixed(2));
 
     return { todayHours, weekAvgHours, monthAvgHours };
   }, [spends]);
 
   const trendData = useMemo(() => {
     const start = periodStart(period);
-    const days = period === "week" ? 7 : period === "month" ? 31 : 12;
+    const days = period === "week" ? ROLLING_WEEK_DAYS : period === "month" ? ROLLING_MONTH_DAYS : 12;
     return Array.from({ length: days }).map((_, i) => {
       const date = period === "year" ? new Date(new Date().getFullYear(), i, 1) : addDays(start, i);
       const next = period === "year" ? new Date(new Date().getFullYear(), i + 1, 1) : endOfDay(date);
@@ -252,17 +402,21 @@ export default function Home() {
       const earnedMins = records.filter(r => { const c = parseISO(r.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(r => period === "year" ? parseISO(r.created_at).getMonth() === i : isSameDay(parseISO(r.created_at), date))
         .reduce((s, r) => s + r.earned_minutes, 0);
-      return { label: chartLabel(date, period), 积分: Number(pts.toFixed(1)), 娱乐: Number((entMins / 60).toFixed(2)), 储藏: Number(((earnedMins - entMins) / 60).toFixed(2)) };
+      const rewardMins = goalRewards.filter(reward => { const c = parseISO(reward.awarded_at); return !isAfter(start, c) && !isAfter(c, next); })
+        .filter(reward => period === "year" ? parseISO(reward.awarded_at).getMonth() === i : isSameDay(parseISO(reward.awarded_at), date))
+        .reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
+      return { label: chartLabel(date, period), 积分: Number(pts.toFixed(1)), 娱乐: Number((entMins / 60).toFixed(2)), 储藏: Number(((earnedMins + rewardMins - entMins) / 60).toFixed(2)) };
     });
-  }, [period, records, spends]);
+  }, [goalRewards, period, records, spends]);
 
   const categoryData = useMemo(() => {
     const start = periodStart(period);
     const periodRecords = records.filter(record => !isAfter(start, parseISO(record.created_at)) && !isAfter(parseISO(record.created_at), new Date()));
-    return categories.map(category => ({
-      name: category.name,
-      value: Number(periodRecords.filter(record => record.category === category.name).reduce((sum, record) => sum + record.decimal_hours, 0).toFixed(2)),
-      color: category.color,
+    const categoryNames = Array.from(new Set([...categories.map(category => category.name), ...periodRecords.map(record => record.category)]));
+    return categoryNames.map(name => ({
+      name,
+      value: Number(periodRecords.filter(record => record.category === name).reduce((sum, record) => sum + record.decimal_hours, 0).toFixed(2)),
+      color: categories.find(category => category.name === name)?.color || fallbackCategoryColor(name),
     }));
   }, [records, categories, period]);
 
@@ -272,24 +426,193 @@ export default function Home() {
       id: r.id, kind: "activity" as const, created_at: r.created_at,
       category: r.category, hours: r.hours, minutes: r.minutes,
       focus_score: r.focus_score, points: r.points, earned_minutes: r.earned_minutes,
+      duration_seconds: r.duration_seconds,
     }));
     const sps: HistoryItem[] = spends.map(s => ({
-      id: s.id + "-spend", kind: "spend" as const, created_at: s.created_at, amount: s.minutes,
+      id: s.id + "-spend", kind: "spend" as const, created_at: s.created_at, amount: s.minutes, duration_seconds: s.duration_seconds,
     }));
-    return [...acts, ...sps].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  }, [records, spends]);
+    const rewards: HistoryItem[] = goalRewards.map(reward => ({
+      id: reward.id + "-reward", kind: "reward" as const, created_at: reward.awarded_at,
+      amount: Number(reward.earned_minutes), reward_type: reward.reward_type, bonus_points: Number(reward.bonus_points),
+    }));
+    return [...acts, ...sps, ...rewards].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  }, [goalRewards, records, spends]);
 
   // ---------- actions ----------
+  async function loadExistingTimer() {
+    if (!supabase || !userId) return;
+    const { data } = await supabase.from("active_timers").select("*").eq("user_id", userId).eq("is_running", true).maybeSingle();
+    setActiveTimer((data as ActiveTimer | null) ?? null);
+  }
+
+  async function startTimer(kind: TimerKind, category: string | null = null) {
+    if (timerAction || saving) return;
+    if (activeTimer) {
+      showToast(activeTimer.kind === "activity" ? `${activeTimer.category}正在计时` : "娱乐正在计时", "error");
+      return;
+    }
+    if (!supabase || !userId) { showToast("云端连接不可用，无法开始计时", "error"); return; }
+    if (!timerSchemaReady) { showToast("请先完成计时功能的数据库升级", "error"); return; }
+    if (kind === "activity" && !category) { showToast("请先选择活动", "error"); return; }
+    if (kind === "entertainment" && totals.balance <= 0) { showToast("当前没有可用娱乐时间", "error"); return; }
+
+    const now = new Date().toISOString();
+    const item: ActiveTimer = {
+      id: crypto.randomUUID(), user_id: userId, kind,
+      category: kind === "activity" ? category : null,
+      started_at: now, is_running: true, created_at: now,
+    };
+    playCue(kind, soundEnabled);
+    setTimerAction("starting");
+    try {
+      await supabase.from("active_timers").delete().eq("user_id", userId).eq("is_running", false);
+      const { data, error } = await supabase.from("active_timers").insert(item).select("*").single();
+      if (error) {
+        if (error.code === "23505") {
+          await loadExistingTimer();
+          showToast("另一台设备已有计时任务", "error");
+        } else {
+          if (error.code === "42P01" || error.message.toLowerCase().includes("active_timers")) setTimerSchemaReady(false);
+          showToast(`开始失败：${error.message}`, "error");
+        }
+        return;
+      }
+      setActiveTimer(data as ActiveTimer);
+      setTimerNow(Date.now());
+      showToast(kind === "activity" ? `${category}开始计时` : "娱乐计时已开始");
+    } catch {
+      showToast("网络连接失败，计时尚未开始", "error");
+    } finally {
+      setTimerAction(null);
+    }
+  }
+
+  async function clearTimer(timerId: string) {
+    if (!supabase || !userId) return false;
+    const { error } = await supabase.from("active_timers").update({ is_running: false }).eq("id", timerId).eq("user_id", userId);
+    if (error) { showToast(`结束计时失败：${error.message}`, "error"); return false; }
+    setActiveTimer(current => current?.id === timerId ? null : current);
+    setPendingStopAt(null);
+    return true;
+  }
+
+  function requestActivityFinish() {
+    if (!activeTimer || activeTimer.kind !== "activity") return;
+    setPendingStopAt(new Date().toISOString());
+  }
+
+  async function finishActivityTimer() {
+    if (!activeTimer || activeTimer.kind !== "activity" || !pendingStopAt || timerAction || !supabase || !userId) return;
+    const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()));
+    if (seconds > 86400) { showToast("单次活动计时最多24小时", "error"); return; }
+    const reward = calculateActivityRewards(seconds, focusScore, rewardRate);
+    const item: ActivityRecord = {
+      id: activeTimer.id, user_id: userId, profile_id: userId,
+      category: activeTimer.category || "未分类",
+      hours: Math.floor(seconds / 3600), minutes: Math.floor((seconds % 3600) / 60),
+      decimal_hours: Number(reward.decimalHours.toFixed(6)), focus_score: focusScore,
+      points: Number(reward.points.toFixed(4)), earned_minutes: Number(reward.earnedMinutes.toFixed(4)),
+      duration_seconds: seconds, created_at: pendingStopAt,
+    };
+    setTimerAction("finishing");
+    try {
+      const { error } = await supabase.from("activity_records").insert(item);
+      if (error && error.code !== "23505") { showToast(`保存失败：${error.message}`, "error"); return; }
+      const claimedRewards = await claimGoalRewards();
+      const cleared = await clearTimer(activeTimer.id);
+      if (!cleared) return;
+      if (!error) setRecords(current => [item, ...current.filter(record => record.id !== item.id)]);
+      playCue("activity", soundEnabled);
+      const bonusMinutes = claimedRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
+      showToast(bonusMinutes > 0
+        ? `完成！活动 +${formatMinutes(item.earned_minutes)} 分钟，目标奖励 +${formatMinutes(bonusMinutes)} 分钟`
+        : `完成！+${formatMinutes(item.earned_minutes)} 分钟娱乐时间`);
+    } catch {
+      showToast("网络连接失败，活动尚未结算", "error");
+    } finally {
+      setTimerAction(null);
+    }
+  }
+
+  async function finishEntertainmentTimer() {
+    if (!activeTimer || activeTimer.kind !== "entertainment" || timerAction || !supabase || !userId) return;
+    const endedAt = new Date().toISOString();
+    const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(endedAt).getTime()));
+    if (seconds > 86400) { showToast("单次娱乐计时最多24小时", "error"); return; }
+    const amount = Number((seconds / 60).toFixed(4));
+    const item: EntertainmentSpend = {
+      id: activeTimer.id, user_id: userId, profile_id: userId,
+      minutes: amount, duration_seconds: seconds, created_at: endedAt,
+    };
+    setTimerAction("finishing");
+    try {
+      const { error } = await supabase.from("entertainment_spends").insert(item);
+      if (error && error.code !== "23505") { showToast(`保存失败：${error.message}`, "error"); return; }
+      const cleared = await clearTimer(activeTimer.id);
+      if (!cleared) return;
+      if (!error) setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
+      showToast(`本次娱乐 ${formatMinutes(amount)} 分钟`);
+    } catch {
+      showToast("网络连接失败，娱乐时间尚未结算", "error");
+    } finally {
+      setTimerAction(null);
+    }
+  }
+
+  async function persistSettings(nextRate: number, nextTheme: ThemeMode, nextSoundEnabled: boolean) {
+    if (!supabase || !userId || !settingsSchemaReady) {
+      if (!settingsSchemaReady) showToast("请先完成个人设置的数据库升级", "error");
+      return false;
+    }
+    setSavingSettings(true);
+    const { error } = await supabase.from("user_settings").upsert({
+      user_id: userId,
+      entertainment_minutes_per_point: nextRate,
+      theme: nextTheme,
+      sound_enabled: nextSoundEnabled,
+      updated_at: new Date().toISOString(),
+    });
+    setSavingSettings(false);
+    if (error) { showToast(`设置保存失败：${error.message}`, "error"); return false; }
+    return true;
+  }
+
+  function handleSoundToggle() {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    writeLocal(soundStorageKey, next);
+    void persistSettings(rewardRate, theme, next);
+  }
+
+  function handleThemeToggle() {
+    const next: ThemeMode = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    void persistSettings(rewardRate, next, soundEnabled);
+  }
+
+  async function saveRewardRate() {
+    const next = Number(rewardRateInput);
+    if (!Number.isFinite(next) || next <= 0 || next > 60) {
+      showToast("兑换系数需大于0且不超过60", "error");
+      return;
+    }
+    const rounded = Number(next.toFixed(2));
+    const saved = await persistSettings(rounded, theme, soundEnabled);
+    if (!saved) return;
+    setRewardRate(rounded); setRewardRateInput(String(rounded));
+    showToast(`兑换系数已改为 ${rounded}`);
+  }
+
   async function addRecord() {
     if (saving) return;
     const h = clampNumber(Math.floor(Number(hours)), 0, 24), m = clampNumber(Math.floor(Number(minutes)), 0, 59);
-    if (!selectedCat) { showToast("请先选择活动分类", "error"); return; }
+    if (!selectedCat) { showToast("请先选择项目", "error"); return; }
     if (h === 0 && m === 0) { showToast("请填写时间", "error"); return; }
     const dec = decimalHours(h, m), pts = dec * focusScore;
     const item: ActivityRecord = {
       id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "",
-      category: selectedCat, hours: h, minutes: m, decimal_hours: Number(dec.toFixed(2)),
-      focus_score: focusScore, points: Number(pts.toFixed(2)), earned_minutes: Number((pts * 4).toFixed(1)),
+      category: selectedCat, hours: h, minutes: m, decimal_hours: Number(dec.toFixed(6)),
+      focus_score: focusScore, points: Number(pts.toFixed(4)), earned_minutes: Number((pts * rewardRate).toFixed(4)),
       created_at: new Date().toISOString(),
     };
     setSaving("activity");
@@ -298,12 +621,16 @@ export default function Home() {
         const { error } = await supabase.from("activity_records").insert({ ...item, user_id: userId });
         if (error) {
           const blockedByOldCategoryRule = error.message.toLowerCase().includes("category") && error.message.toLowerCase().includes("check");
-          showToast(blockedByOldCategoryRule ? "数据库需要升级后才能记录自定义分类" : `保存失败：${error.message}`, "error");
+          showToast(blockedByOldCategoryRule ? "数据库需要升级后才能记录自定义项目" : `保存失败：${error.message}`, "error");
           return;
         }
       }
+      const claimedRewards = await claimGoalRewards();
       setRecords(current => [item, ...current.filter(record => record.id !== item.id)]);
-      showToast("记录成功！+" + formatMinutes(item.earned_minutes) + " 分钟娱乐时间");
+      const bonusMinutes = claimedRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
+      showToast(bonusMinutes > 0
+        ? `记录成功！活动 +${formatMinutes(item.earned_minutes)} 分钟，目标奖励 +${formatMinutes(bonusMinutes)} 分钟`
+        : `记录成功！+${formatMinutes(item.earned_minutes)} 分钟娱乐时间`);
     } catch {
       showToast("网络连接失败，本次活动尚未保存", "error");
     } finally {
@@ -345,7 +672,7 @@ export default function Home() {
         }
         setRecords(current => current.filter(record => record.id !== item.id));
         showToast(`已删除活动，可用娱乐时间 -${formatMinutes(item.earned_minutes || 0)} 分钟`);
-      } else {
+      } else if (item.kind === "spend") {
         const spendId = item.id.replace("-spend", "");
         if (supabase && userId) {
           const { data, error } = await supabase.from("entertainment_spends").delete().eq("id", spendId).eq("user_id", userId).select("id").maybeSingle();
@@ -365,24 +692,29 @@ export default function Home() {
     if (!newCatName.trim() || !supabase || !userId) return;
     setCatMsg("");
     const exists = categories.some(c => c.name === newCatName.trim());
-    if (exists) { setCatMsg("已存在同名分类"); return; }
-    const item: UserCategory = { id: crypto.randomUUID(), name: newCatName.trim(), color: newCatColor, created_at: new Date().toISOString() };
-    const { error } = await supabase.from("categories").insert({ ...item, user_id: userId });
-    if (error) { setCatMsg("添加失败: " + error.message); return; }
+    if (exists) { setCatMsg("已存在同名项目"); return; }
+    const name = newCatName.trim();
+    const { data: archived } = await supabase.from("categories").select("*").eq("user_id", userId).eq("name", name).maybeSingle();
+    const item: UserCategory = archived
+      ? { ...(archived as UserCategory), name, color: newCatColor, archived_at: null }
+      : { id: crypto.randomUUID(), name, color: newCatColor, created_at: new Date().toISOString(), archived_at: null };
+    const result = archived
+      ? await supabase.from("categories").update({ color: newCatColor, archived_at: null }).eq("id", item.id).eq("user_id", userId)
+      : await supabase.from("categories").insert({ ...item, user_id: userId });
+    if (result.error) { setCatMsg("添加失败: " + result.error.message); return; }
     setCategories(c => [...c, item]);
     setNewCatName(""); setCatMsg("");
-    showToast("分类已添加");
+    showToast("项目已添加");
   }
 
   async function handleDeleteCategory(cat: UserCategory) {
     if (!supabase || !userId) return;
-    const hasRecords = records.some(r => r.category === cat.name);
-    if (hasRecords) { setCatMsg("该分类已有记录，无法删除"); return; }
-    const { error } = await supabase.from("categories").delete().eq("id", cat.id).eq("user_id", userId);
+    if (activeTimer?.kind === "activity" && activeTimer.category === cat.name) { setCatMsg("该项目正在计时，暂时无法删除"); return; }
+    const { error } = await supabase.from("categories").update({ archived_at: new Date().toISOString() }).eq("id", cat.id).eq("user_id", userId);
     if (error) { setCatMsg("删除失败: " + error.message); return; }
     setCategories(c => c.filter(x => x.id !== cat.id));
     if (selectedCat === cat.name && categories.length > 1) setSelectedCat(categories.find(x => x.id !== cat.id)?.name || "");
-    showToast("分类已删除");
+    showToast("项目已删除，历史记录仍保留");
   }
 
  async function handleLogout() {
@@ -392,7 +724,7 @@ export default function Home() {
 
   if (authLoading) return <main className="flex min-h-screen items-center justify-center"><p className="text-slate-400">加载中...</p></main>;
 
-  const colorByCat = (name: string) => categories.find(c => c.name === name)?.color || "#0EA5A4";
+  const colorByCat = (name: string) => categories.find(c => c.name === name)?.color || fallbackCategoryColor(name);
 
   return (
     <>
@@ -409,10 +741,10 @@ export default function Home() {
       <header className="safe-top fixed left-0 right-0 top-0 z-50 flex items-center justify-between border-b border-line/70 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua">
-            <Sparkles size={19} />
+            <Gamepad2 size={20} />
           </div>
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-100">欢愉值时间银行</p>
+            <p className="truncate text-sm font-semibold text-slate-100">欢愉值游戏系统</p>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
               <span className={`h-1.5 w-1.5 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
               <span className="truncate">{userEmail}</span>
@@ -420,7 +752,10 @@ export default function Home() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button aria-label="管理分类" title="管理分类" onClick={() => setShowCatModal(true)} className="icon-button">
+          <button aria-label={theme === "dark" ? "切换到白天模式" : "切换到黑夜模式"} title={theme === "dark" ? "白天模式" : "黑夜模式"} onClick={handleThemeToggle} className="icon-button">
+            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+          <button aria-label="个人设置" title="个人设置" onClick={() => setShowCatModal(true)} className="icon-button">
             <Settings size={18} />
           </button>
           <button aria-label="退出登录" title="退出登录" onClick={handleLogout} className="icon-button">
@@ -432,8 +767,43 @@ export default function Home() {
       {/* Category modal */}
       {showCatModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" onClick={() => setShowCatModal(false)}>
-          <div className="w-full max-w-sm rounded-lg border border-line bg-panel p-5 shadow-deep" onClick={e => e.stopPropagation()}>
-            <h3 className="mb-4 text-lg font-semibold">管理分类</h3>
+          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border border-line bg-panel p-5 shadow-deep" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-semibold">设置</h3>
+
+            <section className="mt-5 border-t border-line pt-4">
+              <p className="mb-3 text-sm font-semibold text-slate-300">显示模式</p>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-elevated p-1">
+                <button onClick={() => { if (theme !== "light") handleThemeToggle(); }} className={`flex h-11 items-center justify-center gap-2 rounded-md text-sm font-semibold ${theme === "light" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><Sun size={17} />白天</button>
+                <button onClick={() => { if (theme !== "dark") handleThemeToggle(); }} className={`flex h-11 items-center justify-center gap-2 rounded-md text-sm font-semibold ${theme === "dark" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><Moon size={17} />黑夜</button>
+              </div>
+            </section>
+
+            <section className="mt-5 border-t border-line pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-300">提示音</p>
+                  <p className="mt-1 text-xs text-slate-500">{soundEnabled ? "已开启" : "已关闭"}</p>
+                </div>
+                <button role="switch" aria-checked={soundEnabled} aria-label="提示音" onClick={handleSoundToggle} className={`relative h-8 w-14 rounded-full transition ${soundEnabled ? "bg-aqua" : "bg-line"}`}>
+                  <span className={`absolute top-1 flex h-6 w-6 items-center justify-center rounded-full bg-white text-ink shadow-sm transition-all ${soundEnabled ? "left-7" : "left-1"}`}>{soundEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}</span>
+                </button>
+              </div>
+            </section>
+
+            <section className="mt-5 border-t border-line pt-4">
+              <label htmlFor="reward-rate" className="text-sm font-semibold text-slate-300">娱乐时间兑换系数</label>
+              <div className="mt-3 flex gap-2">
+                <div className="relative min-w-0 flex-1">
+                  <input id="reward-rate" type="number" inputMode="decimal" min="0.01" max="60" step="0.1" value={rewardRateInput} onChange={event => setRewardRateInput(event.target.value)} className="h-12 w-full rounded-lg border border-line bg-canvas px-3 pr-20 text-lg font-semibold tabular-nums text-slate-100 outline-none focus:border-aqua" />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">分钟/积分</span>
+                </div>
+                <button disabled={savingSettings} onClick={saveRewardRate} className="h-12 rounded-lg bg-aqua px-4 text-sm font-bold text-ink disabled:opacity-50">保存</button>
+              </div>
+              <p className="mt-2 text-xs tabular-nums text-slate-500">10 积分 = {formatMinutes((Number(rewardRateInput) || 0) * 10)} 分钟</p>
+            </section>
+
+            <section className="mt-5 border-t border-line pt-4">
+              <p className="mb-3 text-sm font-semibold text-slate-300">我的项目</p>
             <div className="mb-4 flex max-h-48 flex-col gap-2 overflow-y-auto">
               {categories.map(c => (
                 <div key={c.id} className="flex items-center justify-between rounded-lg bg-elevated px-3 py-2.5 text-sm">
@@ -441,15 +811,16 @@ export default function Home() {
                     <span className="h-3 w-3 rounded-full" style={{ backgroundColor: c.color }} />
                     <span className="font-semibold">{c.name}</span>
                   </div>
-                  <button aria-label={`删除分类 ${c.name}`} onClick={() => handleDeleteCategory(c)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-line hover:text-coral">
+                  <button aria-label={`删除项目 ${c.name}`} onClick={() => handleDeleteCategory(c)} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-line hover:text-coral">
                     <Trash2 size={15} />
                   </button>
                 </div>
               ))}
+              {categories.length === 0 && <p className="py-3 text-center text-sm text-slate-500">暂无项目</p>}
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_44px] gap-2">
-              <input className="h-11 min-w-0 rounded-lg border border-line bg-canvas px-3 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-aqua" placeholder="分类名称" value={newCatName} onChange={e => setNewCatName(e.target.value)} />
-              <button aria-label="添加分类" onClick={handleAddCategory} className="flex h-11 w-11 items-center justify-center rounded-lg bg-aqua text-white transition hover:brightness-110"><Plus size={18} /></button>
+              <input className="h-11 min-w-0 rounded-lg border border-line bg-canvas px-3 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-aqua" placeholder="项目名称" value={newCatName} onChange={e => setNewCatName(e.target.value)} />
+              <button aria-label="添加项目" onClick={handleAddCategory} className="flex h-11 w-11 items-center justify-center rounded-lg bg-aqua text-ink transition hover:brightness-110"><Plus size={18} /></button>
               <div className="col-span-2 grid grid-cols-8 gap-1">
                 {colorPalette.slice(0, 8).map(c => (
                   <button aria-label={`选择颜色 ${c}`} key={c} onClick={() => setNewCatColor(c)} className={`aspect-square w-full rounded-full border-2 ${newCatColor === c ? "border-white" : "border-transparent"}`} style={{ backgroundColor: c }} />
@@ -457,7 +828,8 @@ export default function Home() {
               </div>
             </div>
             {catMsg && <p className="mt-2 text-xs text-red-500">{catMsg}</p>}
-            <button onClick={() => setShowCatModal(false)} className="mt-4 h-11 w-full rounded-lg bg-aqua text-sm font-semibold text-white">完成</button>
+            </section>
+            <button onClick={() => setShowCatModal(false)} className="mt-5 h-11 w-full rounded-lg bg-aqua text-sm font-semibold text-ink">完成</button>
           </div>
         </div>
       )}
@@ -482,52 +854,181 @@ export default function Home() {
               <div className="shrink-0 border-l border-white/10 pl-4 text-right">
                 <p className="text-xs text-white/50">今日已娱乐</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums">{todayEntertainment.todayHours}<span className="ml-1 text-xs font-normal text-white/45">小时</span></p>
-                <p className="mt-1 text-xs text-white/35">周均 {todayEntertainment.weekAvgHours}h · 月均 {todayEntertainment.monthAvgHours}h</p>
+                <p className="mt-1 text-xs text-white/35">7日均 {todayEntertainment.weekAvgHours}h · 30日均 {todayEntertainment.monthAvgHours}h</p>
               </div>
             </div>
             <div className="mt-6 grid grid-cols-3 divide-x divide-white/10 border-t border-white/10 pt-4 text-sm">
               <GoalStat label="今日积分" value={totals.todayPoints} gap={targetGap.todayGap} target={DAILY_TARGET} />
-              <GoalStat label="本周积分" value={weekPoints} gap={targetGap.weekGap} target={targetGap.weekExpected} />
-              <GoalStat label="本月积分" value={monthPoints} gap={targetGap.monthGap} target={targetGap.monthExpected} />
+              <GoalStat label="近7日积分" value={rolling7Points} gap={targetGap.weekGap} target={ROLLING_WEEK_TARGET} />
+              <GoalStat label="近30日积分" value={rolling30Points} gap={targetGap.monthGap} target={ROLLING_MONTH_TARGET} />
             </div>
           </div>
 
-          <Panel title="记录活动" icon={<Plus size={20} />}>
-            <div className="flex flex-wrap gap-2" role="group" aria-label="活动分类">
-              {categories.map(c => (
-                <button key={c.id} onClick={() => setSelectedCat(c.name)} aria-pressed={selectedCat === c.name}
-                  className={`flex h-11 items-center gap-2 rounded-lg border px-3.5 text-sm font-semibold transition ${selectedCat === c.name ? "border-transparent shadow-soft" : "border-line bg-elevated text-slate-200 hover:border-slate-500 hover:bg-line"}`}
-                  style={selectedCat === c.name ? { backgroundColor: c.color, color: contrastTextColor(c.color) } : {}}>
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: selectedCat === c.name ? "currentColor" : c.color }} />
-                  <span>{c.name}</span>
-                </button>
-              ))}
+          <div className="order-1">
+          <Panel title="目标奖励" icon={<Gift size={20} />}>
+            <div className="divide-y divide-line/70">
+              {goalProgress.map(goal => {
+                const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
+                const coolingDown = goal.daysUntilEligible > 0 && goal.latestReward;
+                const reached = goal.currentPoints >= goal.targetPoints;
+                const displayedMinutes = coolingDown ? Number(goal.latestReward?.earned_minutes || 0) : goal.earnedMinutes;
+                return (
+                  <div key={goal.type} className="py-4 first:pt-0 last:pb-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${coolingDown ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{coolingDown ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <p className="font-semibold text-slate-100">{goal.label}</p>
+                            <span className="text-xs font-semibold text-slate-500">奖励 {Math.round(goal.bonusRate * 100)}%</span>
+                          </div>
+                          <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} 基础积分</p>
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className={`text-sm font-semibold tabular-nums ${coolingDown ? "text-emerald-400" : "text-aqua"}`}>+{formatMinutes(goal.bonusPoints)} 分</p>
+                        <p className="mt-1 text-xs tabular-nums text-slate-500">+{formatRewardHours(displayedMinutes)} 小时</p>
+                      </div>
+                    </div>
+                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
+                      <div className={`h-full rounded-full transition-[width] ${coolingDown ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-3 text-xs">
+                      <span className="text-slate-500">{reached ? "已达到基础积分要求" : `还差 ${formatMinutes(goal.targetPoints - goal.currentPoints)} 分`}</span>
+                      <span className={coolingDown ? "text-emerald-400" : reached && !goalSchemaReady ? "text-coral" : "text-slate-500"}>
+                        {coolingDown ? `${goal.daysUntilEligible} 天后可再领取` : reached ? goalSchemaReady ? "自动发放中" : "等待数据库升级" : "未达标"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <NumberField label="小时" value={hours} onChange={setHours} min={0} max={24} />
-              <NumberField label="分钟" value={minutes} onChange={setMinutes} min={0} max={59} />
-            </div>
-            <div className="rounded-lg border border-line/80 bg-elevated p-4">
-              <div className="mb-2 flex items-center justify-between"><label className="text-sm font-semibold text-slate-300">专注评分</label><span className="rounded-md bg-aqua/10 px-2.5 py-1 text-xl font-semibold tabular-nums text-aqua">{focusScore}</span></div>
-              <input className="focus-slider h-10 w-full" type="range" min="0" max="20" value={focusScore} onChange={e => setFocusScore(Number(e.target.value))} />
-              <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>20</span></div>
-            </div>
-            <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-              <Metric label="小时" value={preview.decimal.toFixed(2)} />
-              <Metric label="积分" value={preview.points.toFixed(1)} />
-              <Metric label="娱乐" value={`${preview.earned.toFixed(0)}分`} />
-            </div>
-            <button disabled={saving !== null} onClick={addRecord} className="primary-button group">{saving === "activity" ? "正在保存..." : <><span>记录本次活动</span><ArrowRight className="transition-transform group-hover:translate-x-0.5" size={19} /></>}</button>
+          </Panel>
+          </div>
+
+          <Panel title="活动计时" icon={<Clock3 size={20} />}>
+            {activeTimer?.kind === "activity" ? (
+              pendingStopAt ? (
+                <div className="flex flex-col gap-4">
+                  <div className="rounded-lg border border-aqua/30 bg-aqua/[0.07] p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: colorByCat(activeTimer.category || "") }} />
+                          <p className="truncate font-semibold text-slate-100">{activeTimer.category}</p>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">结束于 {format(parseISO(pendingStopAt), "HH:mm:ss")}</p>
+                      </div>
+                      <p className="shrink-0 text-2xl font-semibold tabular-nums text-aqua">{formatElapsed(settledActivitySeconds)}</p>
+                    </div>
+                  </div>
+                  <FocusScoreControl value={focusScore} onChange={setFocusScore} />
+                  <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                    <Metric label="分钟" value={formatMinutes(settledActivitySeconds / 60)} />
+                    <Metric label="积分" value={timerPreview.points.toFixed(1)} />
+                    <Metric label="娱乐" value={`${formatMinutes(timerPreview.earned)}分`} />
+                  </div>
+                  <div className="grid grid-cols-[0.8fr_1.2fr] gap-3">
+                    <button disabled={timerAction !== null} onClick={() => { setPendingStopAt(null); setTimerNow(Date.now()); }} className="h-14 rounded-lg border border-line bg-elevated font-semibold text-slate-300 hover:border-slate-500">继续计时</button>
+                    <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">{timerAction === "finishing" ? "正在结算..." : "确认评分并结算"}</button>
+                  </div>
+                </div>
+              ) : (
+                <div className="timer-running flex flex-col gap-4 rounded-lg border border-aqua/35 bg-aqua/[0.07] p-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-aqua">
+                        <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-aqua" />
+                        <p className="truncate text-sm font-semibold">{activeTimer.category}</p>
+                      </div>
+                      <p className="mt-2 text-xs text-slate-500">{format(parseISO(activeTimer.started_at), "HH:mm:ss")} 开始</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
+                      <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
+                    </div>
+                  </div>
+                  <button disabled={timerAction !== null} onClick={requestActivityFinish} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-aqua/35 bg-aqua font-bold text-ink transition hover:bg-[#5bd3c8] active:scale-[0.985]"><CircleStop size={19} />结束并评分</button>
+                </div>
+              )
+            ) : (
+              categories.length === 0 ? (
+                <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加项目</button>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始活动计时">
+                  {categories.map(c => (
+                    <button key={c.id} disabled={activeTimer !== null || timerAction !== null} onClick={() => { setSelectedCat(c.name); void startTimer("activity", c.name); }}
+                      className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-slate-500 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink" style={{ backgroundColor: c.color }}><Play size={15} fill="currentColor" /></span>
+                      <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{c.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )
+            )}
+
+            {!activeTimer && categories.length > 0 && (
+              <details className="group/manual border-t border-line/70 pt-1">
+                <summary className="flex h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-400 transition hover:text-slate-100">
+                  <span>补记活动</span><ChevronDown className="transition-transform group-open/manual:rotate-180" size={17} />
+                </summary>
+                <div className="flex flex-col gap-4 pt-3">
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="补记活动项目">
+                    {categories.map(c => (
+                      <button key={c.id} onClick={() => setSelectedCat(c.name)} aria-pressed={selectedCat === c.name}
+                        className={`flex h-11 items-center gap-2 rounded-lg border px-3.5 text-sm font-semibold transition ${selectedCat === c.name ? "border-transparent shadow-soft" : "border-line bg-elevated text-slate-200 hover:border-slate-500 hover:bg-line"}`}
+                        style={selectedCat === c.name ? { backgroundColor: c.color, color: contrastTextColor(c.color) } : {}}>
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: selectedCat === c.name ? "currentColor" : c.color }} />{c.name}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <NumberField label="小时" value={hours} onChange={setHours} min={0} max={24} />
+                    <NumberField label="分钟" value={minutes} onChange={setMinutes} min={0} max={59} />
+                  </div>
+                  <FocusScoreControl value={focusScore} onChange={setFocusScore} />
+                  <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                    <Metric label="小时" value={preview.decimal.toFixed(2)} />
+                    <Metric label="积分" value={preview.points.toFixed(1)} />
+                    <Metric label="娱乐" value={`${formatMinutes(preview.earned)}分`} />
+                  </div>
+                  <button disabled={saving !== null} onClick={addRecord} className="primary-button group">{saving === "activity" ? "正在保存..." : <><span>保存补记</span><ArrowRight className="transition-transform group-hover:translate-x-0.5" size={19} /></>}</button>
+                </div>
+              </details>
+            )}
           </Panel>
 
           <Panel title="消耗娱乐时间" icon={<Flame size={20} />}>
-            <div className="flex gap-3">
-              <div className="relative min-w-0 flex-1">
-                <input className="h-14 w-full rounded-lg border border-line bg-canvas px-4 pr-14 text-lg text-slate-100 outline-none placeholder:text-slate-600 focus:border-coral/70" inputMode="numeric" placeholder="分钟数" value={spendMinutes} onChange={e => setSpendMinutes(e.target.value)} />
-                <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">分钟</span>
+            {activeTimer?.kind === "entertainment" ? (
+              <div className="timer-running flex flex-col gap-4 rounded-lg border border-coral/35 bg-coral/[0.07] p-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-coral"><span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" /><p className="text-sm font-semibold">娱乐计时</p></div>
+                    <p className="mt-2 text-xs text-slate-500">{format(parseISO(activeTimer.started_at), "HH:mm:ss")} 开始</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
+                    <p className={`mt-1 text-xs tabular-nums ${totals.balance - liveElapsedSeconds / 60 < 0 ? "text-coral" : "text-slate-500"}`}>预计剩余 {formatMinutes(totals.balance - liveElapsedSeconds / 60)} 分钟</p>
+                  </div>
+                </div>
+                <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={19} />{timerAction === "finishing" ? "正在结算..." : "结束娱乐"}</button>
               </div>
-              <button disabled={saving !== null} onClick={addSpend} className="h-14 min-w-20 shrink-0 rounded-lg border border-coral/30 bg-coral/15 px-5 font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "确认"}</button>
-            </div>
+            ) : (
+              <button disabled={activeTimer !== null || timerAction !== null} onClick={() => startTimer("entertainment")} className="flex h-16 w-full items-center justify-center gap-3 rounded-lg border border-coral/35 bg-coral/10 text-base font-bold text-coral transition hover:bg-coral hover:text-white active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"><Play size={20} fill="currentColor" />开始娱乐计时</button>
+            )}
+
+            {!activeTimer && (
+              <details className="group/spend border-t border-line/70 pt-1">
+                <summary className="flex h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-400 transition hover:text-slate-100"><span>补记娱乐时间</span><ChevronDown className="transition-transform group-open/spend:rotate-180" size={17} /></summary>
+                <div className="flex gap-3 pt-3">
+                  <div className="relative min-w-0 flex-1">
+                    <input className="h-14 w-full rounded-lg border border-line bg-canvas px-4 pr-14 text-lg text-slate-100 outline-none placeholder:text-slate-600 focus:border-coral/70" inputMode="numeric" placeholder="分钟数" value={spendMinutes} onChange={e => setSpendMinutes(e.target.value)} />
+                    <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">分钟</span>
+                  </div>
+                  <button disabled={saving !== null} onClick={addSpend} className="h-14 min-w-20 shrink-0 rounded-lg border border-coral/30 bg-coral/15 px-5 font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "保存"}</button>
+                </div>
+              </details>
+            )}
           </Panel>
         </section>
 
@@ -538,17 +1039,17 @@ export default function Home() {
           <Panel title="数据看板" icon={<BarChart3 size={20} />}>
             <div className="grid grid-cols-3 gap-2 rounded-lg bg-elevated p-1">
               {(["week", "month", "year"] as Period[]).map(p => (
-                <button key={p} onClick={() => setPeriod(p)} className={`h-11 rounded-md font-semibold transition ${period === p ? "bg-aqua text-white shadow-sm" : "text-slate-400 hover:text-slate-100"}`}>{p === "week" ? "周" : p === "month" ? "月" : "年"}</button>
+                <button key={p} onClick={() => setPeriod(p)} className={`h-11 rounded-md font-semibold transition ${period === p ? "bg-aqua text-ink shadow-sm" : "text-slate-400 hover:text-slate-100"}`}>{p === "week" ? "近7日" : p === "month" ? "近30日" : "年"}</button>
               ))}
             </div>
-            <ChartHeading title="积分与娱乐趋势" meta={period === "week" ? "本周" : period === "month" ? "本月" : "本年"} />
+            <ChartHeading title="积分与娱乐趋势" meta={period === "week" ? "近7日" : period === "month" ? "近30日" : "本年"} />
             <div className="h-60 w-full rounded-lg border border-line/60 bg-canvas/25 px-1 pt-2">
               <ResponsiveContainer>
                 <LineChart data={trendData} margin={{ top: 12, right: 4, left: -24, bottom: 0 }}>
-                  <CartesianGrid stroke="#2A2F2C" strokeDasharray="4 4" />
-                  <XAxis dataKey="label" axisLine={{ stroke: "#454B47" }} tickLine={false} tick={chartTick} interval={period === "month" ? 5 : 0} />
+                  <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
+                  <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} interval={period === "month" ? 5 : 0} />
                   <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={chartTick} />
-                  <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={chartTick} label={{ value: "小时", angle: -90, position: "insideRight", offset: 2, fill: "#9CA3AF" }} />
+                  <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={chartTick} label={{ value: "小时", angle: -90, position: "insideRight", offset: 2, fill: "rgb(var(--slate-400-rgb))" }} />
                   <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
                   <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
                   <Line yAxisId="left" type="monotone" dataKey="积分" stroke="#20B8AE" strokeWidth={3} dot={false} name="积分" strokeOpacity={highlightedLine === null || highlightedLine === "积分" ? 1 : 0.15} />
@@ -573,8 +1074,8 @@ export default function Home() {
                 <ChartHeading title="分类时长对比" meta="小时" />
                 <div className="h-64 rounded-lg border border-line/60 bg-canvas/25 pt-2">
                 <ResponsiveContainer width="100%" height="100%"><BarChart data={categoryData} margin={{ top: 12, right: 8, left: -24, bottom: 0 }}>
-                  <CartesianGrid stroke="#2A2F2C" strokeDasharray="4 4" />
-                  <XAxis dataKey="name" axisLine={{ stroke: "#454B47" }} tickLine={false} tick={{ ...chartTick, fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={chartTick} />
+                  <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
+                  <XAxis dataKey="name" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={{ ...chartTick, fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={chartTick} />
                   <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
                   <Bar dataKey="value" name="小时" radius={[8, 8, 0, 0]}>
                     {categoryData.map(e => (<Cell key={e.name} fill={e.color} />))}
@@ -601,20 +1102,28 @@ export default function Home() {
                           <p className="font-semibold">{item.category}</p>
                           <p className="text-sm text-slate-400">{format(parseISO(item.created_at), "MM/dd HH:mm")}</p>
                         </div>
-                      ) : (
+                      ) : item.kind === "spend" ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-coral/20 bg-coral/10 text-coral"><ArrowDown size={14} /></span>
                           <p className="font-semibold text-coral">消耗</p>
                           <p className="text-sm text-slate-400">{format(parseISO(item.created_at), "MM/dd HH:mm")}</p>
                         </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-emerald-500/20 bg-emerald-500/10 text-emerald-400"><Gift size={14} /></span>
+                          <p className="font-semibold text-emerald-400">{goalRewardLabel(item.reward_type || "daily")}</p>
+                          <p className="text-sm text-slate-400">{format(parseISO(item.created_at), "MM/dd HH:mm")}</p>
+                        </div>
                       )}
                       {item.kind === "activity" ? (
-                        <p className="mt-1.5 text-sm text-slate-300">{item.hours}小时{item.minutes}分钟 · 专注 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
-                      ) : (
+                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 专注 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
+                      ) : item.kind === "spend" ? (
                         <p className="mt-1.5 text-sm text-slate-300"><span className="font-semibold text-coral">-{formatMinutes(item.amount || 0)} 分钟</span> 娱乐时间</p>
+                      ) : (
+                        <p className="mt-1.5 text-sm text-slate-300">奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)} 积分</span> · 娱乐时间 <span className="font-semibold text-aqua">+{formatMinutes(item.amount || 0)} 分钟</span></p>
                       )}
                     </div>
-                    <button disabled={deletingId !== null} aria-label="删除" onClick={() => deleteItem(item)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-coral/10 hover:text-coral disabled:cursor-wait disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"><Trash2 className={deletingId === item.id ? "animate-pulse" : ""} size={16} /></button>
+                    {item.kind !== "reward" && <button disabled={deletingId !== null} aria-label="删除" onClick={() => deleteItem(item)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-coral/10 hover:text-coral disabled:cursor-wait disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"><Trash2 className={deletingId === item.id ? "animate-pulse" : ""} size={16} /></button>}
                   </div>
                 </div>
               ))}
@@ -656,6 +1165,19 @@ function Metric({ label, value }: { label: string; value: string }) {
   return <div className="min-w-0 px-2"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 truncate font-semibold tabular-nums text-slate-200">{value}</p></div>;
 }
 
+function FocusScoreControl({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+  return (
+    <div className="rounded-lg border border-line/80 bg-elevated p-4">
+      <div className="mb-2 flex items-center justify-between">
+        <label className="text-sm font-semibold text-slate-300">专注评分</label>
+        <span className="rounded-md bg-aqua/10 px-2.5 py-1 text-xl font-semibold tabular-nums text-aqua">{value}</span>
+      </div>
+      <input aria-label="专注评分" className="focus-slider h-10 w-full" type="range" min="0" max="20" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>20</span></div>
+    </div>
+  );
+}
+
 function GoalStat({ label, value, gap, target }: { label: string; value: number; gap: number; target: number }) {
   const progress = target > 0 ? Math.min(100, Math.max(0, value / target * 100)) : 0;
   return (
@@ -665,7 +1187,8 @@ function GoalStat({ label, value, gap, target }: { label: string; value: number;
       <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/10">
         <div className={`h-full rounded-full ${gap >= 0 ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
       </div>
-      <p className={`mt-1.5 text-[11px] tabular-nums ${gap >= 0 ? "text-emerald-400" : "text-coral"}`}>{gap >= 0 ? "+" : ""}{gap.toFixed(1)} · 目标 {target.toFixed(0)}</p>
+      <p className={`mt-1.5 text-[11px] tabular-nums ${gap >= 0 ? "text-emerald-400" : "text-coral"}`}>{gap >= 0 ? "+" : ""}{gap.toFixed(1)}</p>
+      <p className="mt-0.5 text-[10px] tabular-nums text-white/35">目标 {target.toFixed(0)}</p>
     </div>
   );
 }

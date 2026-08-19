@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumRollingPoints } from "./calculations";
+
+test("one hour at focus 10 and rate 4 earns 10 points and 40 minutes", () => {
+  const result = calculateActivityRewards(3600, 10, 4);
+  assert.equal(result.decimalHours, 1);
+  assert.equal(result.points, 10);
+  assert.equal(result.earnedMinutes, 40);
+});
+
+test("second-level durations remain precise", () => {
+  const result = calculateActivityRewards(90, 12, 5);
+  assert.equal(result.decimalHours, 0.025);
+  assert.ok(Math.abs(result.points - 0.3) < 1e-12);
+  assert.ok(Math.abs(result.earnedMinutes - 1.5) < 1e-12);
+});
+
+test("rolling seven days includes today and the previous six calendar days", () => {
+  const now = new Date(2026, 7, 19, 12, 0, 0);
+  const records = [
+    { created_at: new Date(2026, 7, 19, 8).toISOString(), points: 60 },
+    { created_at: new Date(2026, 7, 18, 8).toISOString(), points: 100 },
+    { created_at: new Date(2026, 7, 13, 0).toISOString(), points: 400 },
+    { created_at: new Date(2026, 7, 12, 23, 59, 59).toISOString(), points: 999 },
+    { created_at: new Date(2026, 7, 20, 8).toISOString(), points: 999 },
+  ];
+  assert.equal(sumRollingPoints(records, 7, now), 560);
+});
+
+test("rolling thirty days includes today and the previous twenty-nine calendar days", () => {
+  const now = new Date(2026, 7, 19, 12, 0, 0);
+  const records = [
+    { created_at: new Date(2026, 7, 19, 8).toISOString(), points: 80 },
+    { created_at: new Date(2026, 6, 21, 0).toISOString(), points: 2320 },
+    { created_at: new Date(2026, 6, 20, 23, 59, 59).toISOString(), points: 999 },
+  ];
+  assert.equal(sumRollingPoints(records, 30, now), 2400);
+});
+
+test("goal bonuses use the fixed target percentage and the user's reward rate", () => {
+  const expected = [
+    { points: 20, minutes: 80 },
+    { points: 112, minutes: 448 },
+    { points: 360, minutes: 1440 },
+    { points: 2920, minutes: 11680 },
+  ];
+
+  GOAL_DEFINITIONS.forEach((goal, index) => {
+    const bonus = calculateGoalBonus(goal.targetPoints, goal.bonusRate, 4);
+    assert.equal(bonus.bonusPoints, expected[index].points);
+    assert.equal(bonus.earnedMinutes, expected[index].minutes);
+  });
+});
+
+test("entertainment averages include today and exactly the previous calendar days", () => {
+  const now = new Date(2026, 7, 19, 12, 0, 0);
+  const spends = [
+    { created_at: new Date(2026, 7, 19, 8).toISOString(), minutes: 60 },
+    { created_at: new Date(2026, 7, 13, 0).toISOString(), minutes: 360 },
+    { created_at: new Date(2026, 7, 12, 23, 59, 59).toISOString(), minutes: 999 },
+    { created_at: new Date(2026, 7, 20, 8).toISOString(), minutes: 999 },
+  ];
+  assert.equal(calculateRollingEntertainmentAverageHours(spends, 7, now), 1);
+});

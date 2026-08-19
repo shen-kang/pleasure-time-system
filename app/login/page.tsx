@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, LogIn, Sparkles, UserPlus } from "lucide-react";
+import { ArrowLeft, Gamepad2, LogIn, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
@@ -64,9 +64,9 @@ export default function LoginPage() {
      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-sm flex-col items-center justify-center gap-8 px-4 py-10">
        <div className="text-center">
          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua shadow-soft">
-           <Sparkles size={26} />
+           <Gamepad2 size={26} />
          </div>
-         <h1 className="mt-5 text-3xl font-semibold text-slate-50">欢愉值时间银行</h1>
+         <h1 className="mt-5 text-3xl font-semibold text-slate-50">欢愉值游戏系统</h1>
          <p className="mt-2 text-sm text-slate-500">专注有回报，快乐有余额</p>
        </div>
  
@@ -105,8 +105,8 @@ export default function LoginPage() {
            />
          </label>
  
-         {error && <p className="rounded-lg border border-coral/30 bg-coral/10 p-3 text-sm text-red-300">{error}</p>}
-         {message && <p className="rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-300">{message}</p>}
+         {error && <p className="rounded-lg border border-coral/30 bg-coral/10 p-3 text-sm text-coral">{error}</p>}
+         {message && <p className="rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-leaf">{message}</p>}
  
          <div className="flex gap-3">
            {isSignUp ? (
@@ -114,7 +114,7 @@ export default function LoginPage() {
                <button
                  type="submit"
                  disabled={busy}
-                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-aqua font-semibold text-canvas shadow-soft hover:brightness-110 disabled:cursor-wait disabled:opacity-50"
+                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-aqua font-semibold text-ink shadow-soft hover:brightness-110 disabled:cursor-wait disabled:opacity-50"
                >
                  <UserPlus size={18} /> {busy ? "注册中..." : "注册"}
                </button>
@@ -133,7 +133,7 @@ export default function LoginPage() {
                <button
                  type="submit"
                  disabled={busy}
-                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-aqua font-semibold text-canvas shadow-soft hover:brightness-110 disabled:cursor-wait disabled:opacity-50"
+                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-aqua font-semibold text-ink shadow-soft hover:brightness-110 disabled:cursor-wait disabled:opacity-50"
                >
                  <LogIn size={18} /> {busy ? "登录中..." : "登录"}
                </button>
