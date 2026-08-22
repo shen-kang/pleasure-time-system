@@ -4,7 +4,7 @@ import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, st
 import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase, hasSupabaseConfig } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
@@ -1073,17 +1073,17 @@ export default function Home() {
             <ChartHeading title="积分与娱乐趋势" meta={period === "week" ? "近7日" : period === "month" ? "近30日" : "本年"} />
             <div className="h-60 w-full rounded-lg border border-line/60 bg-canvas/25 px-1 pt-2">
               <ResponsiveContainer>
-                <LineChart data={trendData} margin={{ top: 12, right: 4, left: -24, bottom: 0 }}>
+                <ComposedChart data={trendData} barCategoryGap={period === "month" ? "18%" : "24%"} margin={{ top: 12, right: 4, left: -24, bottom: 0 }}>
                   <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
                   <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} interval={period === "month" ? 5 : 0} />
                   <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={chartTick} />
                   <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={chartTick} label={{ value: "小时", angle: -90, position: "insideRight", offset: 2, fill: "rgb(var(--slate-400-rgb))" }} />
                   <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
                   <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
-                  <Line yAxisId="left" type="monotone" dataKey="积分" stroke="#20B8AE" strokeWidth={3} dot={false} name="积分" strokeOpacity={highlightedLine === null || highlightedLine === "积分" ? 1 : 0.15} />
+                  <Bar yAxisId="left" dataKey="积分" fill="#20B8AE" name="积分" barSize={period === "month" ? 5 : 12} radius={[4, 4, 0, 0]} fillOpacity={highlightedLine === null || highlightedLine === "积分" ? 1 : 0.15} />
                   <Line yAxisId="right" type="monotone" dataKey="娱乐" stroke="#FF745F" strokeWidth={2} dot={false} name="娱乐(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "娱乐(小时)" ? 1 : 0.15} />
                   <Line yAxisId="right" type="monotone" dataKey="储藏" stroke="#16A34A" strokeWidth={2} dot={false} name="储藏(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "储藏(小时)" ? 1 : 0.15} />
-                </LineChart>
+                </ComposedChart>
               </ResponsiveContainer>
             </div>
             <div className="grid gap-5">
