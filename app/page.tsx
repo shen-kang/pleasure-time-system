@@ -1,7 +1,7 @@
 "use client";
 
 import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, RefreshCw, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -15,7 +15,8 @@ const ROLLING_MONTH_DAYS = 30;
 const ROLLING_WEEK_TARGET = DAILY_TARGET * ROLLING_WEEK_DAYS;
 const ROLLING_MONTH_TARGET = DAILY_TARGET * ROLLING_MONTH_DAYS;
 const DEFAULT_REWARD_RATE = 4;
-const DAILY_POINT_TICKS = [0, 20, 40, 60, 80, 100];
+const DAILY_POINT_TICK_STEP = 10;
+const HOUR_TICK_STEP = 2;
 const recordStoragePrefix = "pleasure-records-";
 const spendStoragePrefix = "pleasure-spends-";
 const goalRewardStoragePrefix = "pleasure-goal-rewards-";
@@ -44,6 +45,10 @@ function decimalHours(hours: number, minutes: number) { return hours + minutes /
 function clampNumber(value: number, min: number, max: number) { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
 function formatRewardHours(minutes: number) { return Number((minutes / 60).toFixed(2)).toLocaleString("zh-CN", { maximumFractionDigits: 2 }); }
+function createSteppedTicks(minimum: number, maximum: number, step: number) {
+  const count = Math.round((maximum - minimum) / step);
+  return Array.from({ length: count + 1 }, (_, index) => minimum + index * step);
+}
 function formatElapsed(totalSeconds: number) {
   const safeSeconds = Math.max(0, Math.floor(totalSeconds));
   const hours = Math.floor(safeSeconds / 3600);
@@ -430,6 +435,24 @@ export default function Home() {
     });
   }, [goalRewards, period, records, spends]);
 
+  const trendAxisScale = useMemo(() => {
+    if (period === "year") return null;
+
+    const pointMaximum = Math.max(100, ...trendData.map(item => item.积分));
+    const pointDomainMaximum = Math.ceil(pointMaximum / DAILY_POINT_TICK_STEP) * DAILY_POINT_TICK_STEP;
+    const hourValues = trendData.flatMap(item => [item.娱乐, item.储藏]);
+    const hourDomainMinimum = Math.floor(Math.min(0, ...hourValues) / HOUR_TICK_STEP) * HOUR_TICK_STEP;
+    let hourDomainMaximum = Math.ceil(Math.max(0, ...hourValues) / HOUR_TICK_STEP) * HOUR_TICK_STEP;
+    if (hourDomainMaximum === hourDomainMinimum) hourDomainMaximum += HOUR_TICK_STEP;
+
+    return {
+      pointDomain: [0, pointDomainMaximum] as [number, number],
+      pointTicks: createSteppedTicks(0, pointDomainMaximum, DAILY_POINT_TICK_STEP),
+      hourDomain: [hourDomainMinimum, hourDomainMaximum] as [number, number],
+      hourTicks: createSteppedTicks(hourDomainMinimum, hourDomainMaximum, HOUR_TICK_STEP),
+    };
+  }, [period, trendData]);
+
   const categoryData = useMemo(() => {
     const start = periodStart(period);
     const periodRecords = records.filter(record => !isAfter(start, parseISO(record.created_at)) && !isAfter(parseISO(record.created_at), new Date()));
@@ -526,7 +549,7 @@ export default function Home() {
     if (!activeTimer || activeTimer.kind !== "activity" || !pendingStopAt || timerAction || !supabase || !userId) return;
     unlockAudio(soundEnabled);
     const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()));
-    if (seconds > 86400) { showToast("单次活动计时最多24小时", "error"); return; }
+    if (seconds > 86400) { showToast("单次沉浸计时最多24小时", "error"); return; }
     const reward = calculateActivityRewards(seconds, focusScore, rewardRate);
     const item: ActivityRecord = {
       id: activeTimer.id, user_id: userId, profile_id: userId,
@@ -768,7 +791,7 @@ export default function Home() {
 
       {/* Top bar */}
       <header className="safe-top fixed left-0 right-0 top-0 z-50 flex items-center justify-between border-b border-line/70 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua">
             <Gamepad2 size={20} />
           </div>
@@ -776,11 +799,15 @@ export default function Home() {
             <p className="truncate text-sm font-semibold text-slate-100">欢愉值游戏系统</p>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
               <span className={`h-1.5 w-1.5 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
-              <span className="truncate">{userEmail}</span>
+              <span className="sm:hidden">{syncState === "cloud" ? "云端" : "本地"}</span>
+              <span className="hidden truncate sm:inline">{userEmail}</span>
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+          <button aria-label="刷新数据" title="刷新数据" onClick={() => window.location.reload()} className="icon-button">
+            <RefreshCw size={18} />
+          </button>
           <button aria-label={theme === "dark" ? "切换到白天模式" : "切换到黑夜模式"} title={theme === "dark" ? "白天模式" : "黑夜模式"} onClick={handleThemeToggle} className="icon-button">
             {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
           </button>
@@ -935,7 +962,7 @@ export default function Home() {
           </Panel>
           </div>
 
-          <Panel title="活动计时" icon={<Clock3 size={20} />}>
+          <Panel title="沉浸计时" icon={<Clock3 size={20} />}>
             {activeTimer?.kind === "activity" ? (
               pendingStopAt ? (
                 <div className="flex flex-col gap-4">
@@ -984,7 +1011,7 @@ export default function Home() {
               categories.length === 0 ? (
                 <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加项目</button>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始活动计时">
+                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始沉浸计时">
                   {categories.map(c => (
                     <button key={c.id} disabled={activeTimer !== null || timerAction !== null} onClick={() => { setSelectedCat(c.name); void startTimer("activity", c.name); }}
                       className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-slate-500 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
@@ -1077,8 +1104,8 @@ export default function Home() {
                 <ComposedChart data={trendData} barCategoryGap={period === "month" ? "18%" : "24%"} margin={{ top: 12, right: 4, left: -24, bottom: 0 }}>
                   <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
                   <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} interval={period === "month" ? 5 : 0} />
-                  <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={chartTick} domain={period === "year" ? undefined : [0, (dataMax: number) => Math.max(100, dataMax)]} ticks={period === "year" ? undefined : DAILY_POINT_TICKS} />
-                  <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={chartTick} label={{ value: "小时", angle: -90, position: "insideRight", offset: 2, fill: "rgb(var(--slate-400-rgb))" }} />
+                  <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={chartTick} domain={trendAxisScale?.pointDomain} ticks={trendAxisScale?.pointTicks} interval={trendAxisScale ? 0 : undefined} />
+                  <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={chartTick} domain={trendAxisScale?.hourDomain} ticks={trendAxisScale?.hourTicks} interval={trendAxisScale ? 0 : undefined} label={{ value: "小时", angle: -90, position: "insideRight", offset: 2, fill: "rgb(var(--slate-400-rgb))" }} />
                   <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
                   <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
                   {period !== "year" && <ReferenceLine yAxisId="left" y={DAILY_TARGET} stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="6 4" label={{ value: "目标线", position: "insideTopRight", fill: "#F59E0B", fontSize: 11 }} />}
