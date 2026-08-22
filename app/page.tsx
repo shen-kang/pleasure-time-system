@@ -549,7 +549,7 @@ export default function Home() {
     if (!activeTimer || activeTimer.kind !== "activity" || !pendingStopAt || timerAction || !supabase || !userId) return;
     unlockAudio(soundEnabled);
     const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()));
-    if (seconds > 86400) { showToast("单次沉浸计时最多24小时", "error"); return; }
+    if (seconds > 86400) { showToast("单次生长时间最多24小时", "error"); return; }
     const reward = calculateActivityRewards(seconds, focusScore, rewardRate);
     const item: ActivityRecord = {
       id: activeTimer.id, user_id: userId, profile_id: userId,
@@ -962,7 +962,7 @@ export default function Home() {
           </Panel>
           </div>
 
-          <Panel title="沉浸计时" icon={<Clock3 size={20} />}>
+          <Panel title="生长时间" icon={<Clock3 size={20} />}>
             {activeTimer?.kind === "activity" ? (
               pendingStopAt ? (
                 <div className="flex flex-col gap-4">
@@ -1011,7 +1011,7 @@ export default function Home() {
               categories.length === 0 ? (
                 <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加项目</button>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始沉浸计时">
+                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始生长时间">
                   {categories.map(c => (
                     <button key={c.id} disabled={activeTimer !== null || timerAction !== null} onClick={() => { setSelectedCat(c.name); void startTimer("activity", c.name); }}
                       className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-slate-500 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
