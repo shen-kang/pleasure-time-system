@@ -4,7 +4,7 @@ import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, st
 import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase, hasSupabaseConfig } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
@@ -15,6 +15,7 @@ const ROLLING_MONTH_DAYS = 30;
 const ROLLING_WEEK_TARGET = DAILY_TARGET * ROLLING_WEEK_DAYS;
 const ROLLING_MONTH_TARGET = DAILY_TARGET * ROLLING_MONTH_DAYS;
 const DEFAULT_REWARD_RATE = 4;
+const DAILY_POINT_TICKS = [0, 20, 40, 60, 80, 100];
 const recordStoragePrefix = "pleasure-records-";
 const spendStoragePrefix = "pleasure-spends-";
 const goalRewardStoragePrefix = "pleasure-goal-rewards-";
@@ -1076,10 +1077,11 @@ export default function Home() {
                 <ComposedChart data={trendData} barCategoryGap={period === "month" ? "18%" : "24%"} margin={{ top: 12, right: 4, left: -24, bottom: 0 }}>
                   <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
                   <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} interval={period === "month" ? 5 : 0} />
-                  <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={chartTick} />
+                  <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={chartTick} domain={period === "year" ? undefined : [0, (dataMax: number) => Math.max(100, dataMax)]} ticks={period === "year" ? undefined : DAILY_POINT_TICKS} />
                   <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} tick={chartTick} label={{ value: "小时", angle: -90, position: "insideRight", offset: 2, fill: "rgb(var(--slate-400-rgb))" }} />
                   <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
                   <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
+                  {period !== "year" && <ReferenceLine yAxisId="left" y={DAILY_TARGET} stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="6 4" label={{ value: "及格 80", position: "insideTopRight", fill: "#F59E0B", fontSize: 11 }} />}
                   <Bar yAxisId="left" dataKey="积分" fill="#20B8AE" name="积分" barSize={period === "month" ? 5 : 12} radius={[4, 4, 0, 0]} fillOpacity={highlightedLine === null || highlightedLine === "积分" ? 1 : 0.15} />
                   <Line yAxisId="right" type="monotone" dataKey="娱乐" stroke="#FF745F" strokeWidth={2} dot={false} name="娱乐(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "娱乐(小时)" ? 1 : 0.15} />
                   <Line yAxisId="right" type="monotone" dataKey="储藏" stroke="#16A34A" strokeWidth={2} dot={false} name="储藏(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "储藏(小时)" ? 1 : 0.15} />
