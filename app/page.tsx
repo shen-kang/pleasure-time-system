@@ -1,7 +1,7 @@
 "use client";
 
 import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Clock3, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, RefreshCw, Settings, Sun, Trash2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, RefreshCw, Settings, Sun, Trash2, TreePine, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -185,6 +185,7 @@ export default function Home() {
   const [period, setPeriod] = useState<Period>("week");
   const [syncState, setSyncState] = useState<"cloud" | "local">("local");
   const [showCatModal, setShowCatModal] = useState(false);
+  const [showLongGoals, setShowLongGoals] = useState(false);
   const [newCatName, setNewCatName] = useState("");
   const [newCatColor, setNewCatColor] = useState<string>(colorPalette[0]);
   const [catMsg, setCatMsg] = useState("");
@@ -204,6 +205,7 @@ export default function Home() {
   const [goalSchemaReady, setGoalSchemaReady] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const goalClaimInFlight = useRef(false);
+  const growthPanelRef = useRef<HTMLDivElement>(null);
 
   // ---------- toast ----------
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
@@ -543,6 +545,7 @@ export default function Home() {
   function requestActivityFinish() {
     if (!activeTimer || activeTimer.kind !== "activity") return;
     setPendingStopAt(new Date().toISOString());
+    window.requestAnimationFrame(() => growthPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
   async function finishActivityTimer() {
@@ -902,15 +905,15 @@ export default function Home() {
                   <span className="h-2 w-2 rounded-full bg-emerald-400" />
                   <p>当前可用娱乐时间</p>
                 </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="min-w-0 text-4xl font-semibold tabular-nums tracking-normal sm:text-5xl">{formatMinutes(totals.balance)}</span>
-                  <span className="text-sm text-white/45">分钟</span>
+                <div className="mt-2 flex items-baseline gap-1 whitespace-nowrap">
+                  <span className="min-w-0 text-3xl font-semibold tabular-nums tracking-normal sm:text-5xl">{formatMinutes(totals.balance)}</span>
+                  <span className="shrink-0 text-xs text-white/45 sm:text-sm">分钟</span>
                 </div>
               </div>
               <div className="shrink-0 border-l border-white/10 pl-4 text-right">
                 <p className="text-xs text-white/50">今日已娱乐</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums">{todayEntertainment.todayHours}<span className="ml-1 text-xs font-normal text-white/45">小时</span></p>
-                <p className="mt-1 text-xs text-white/35">7日均 {todayEntertainment.weekAvgHours}h · 30日均 {todayEntertainment.monthAvgHours}h</p>
+                <p className="mt-1 whitespace-nowrap text-[10px] text-white/35 sm:text-xs">7日均 {todayEntertainment.weekAvgHours}h · 30日均 {todayEntertainment.monthAvgHours}h</p>
               </div>
             </div>
             <div className="mt-6 grid grid-cols-3 divide-x divide-white/10 border-t border-white/10 pt-4 text-sm">
@@ -923,13 +926,13 @@ export default function Home() {
           <div className="order-1">
           <Panel title="目标奖励" icon={<Gift size={20} />}>
             <div className="divide-y divide-line/70">
-              {goalProgress.map(goal => {
+              {goalProgress.map((goal, index) => {
                 const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
                 const reached = goal.currentPoints >= goal.targetPoints;
                 const displayedMinutes = goal.dailyClaimed ? Number(goal.latestReward?.earned_minutes || 0) : goal.earnedMinutes;
                 const hasStartedNewRound = goal.type !== "daily" && Boolean(goal.latestReward);
                 return (
-                  <div key={goal.type} className="py-4 first:pt-0 last:pb-0">
+                  <div key={goal.type} className={`${index >= 2 && !showLongGoals ? "hidden sm:block" : ""} py-4 first:pt-0 last:pb-0`}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-3">
                         <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${goal.dailyClaimed ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{goal.dailyClaimed ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
@@ -959,10 +962,15 @@ export default function Home() {
                 );
               })}
             </div>
+            <button type="button" aria-expanded={showLongGoals} onClick={() => setShowLongGoals(current => !current)} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated text-sm font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100 sm:hidden">
+              {showLongGoals ? "收起长期目标" : "查看30日与年度目标"}
+              <ChevronDown className={`transition-transform ${showLongGoals ? "rotate-180" : ""}`} size={17} />
+            </button>
           </Panel>
           </div>
 
-          <Panel title="生长时间" icon={<Clock3 size={20} />}>
+          <div ref={growthPanelRef} className="scroll-mt-24">
+          <Panel title="生长时间" icon={<TreePine size={20} />}>
             {activeTimer?.kind === "activity" ? (
               pendingStopAt ? (
                 <div className="flex flex-col gap-4">
@@ -1053,6 +1061,7 @@ export default function Home() {
               </details>
             )}
           </Panel>
+          </div>
 
           <Panel title="消耗娱乐时间" icon={<Flame size={20} />}>
             {activeTimer?.kind === "entertainment" ? (
@@ -1190,7 +1199,25 @@ export default function Home() {
             </div>
           </Panel>
         </section>
+        {activeTimer?.kind === "activity" && !pendingStopAt && <div aria-hidden="true" className="h-24 sm:hidden" />}
       </main>
+
+      {activeTimer?.kind === "activity" && !pendingStopAt && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line/90 bg-canvas/95 px-4 pt-3 shadow-[0_-12px_32px_rgba(0,0,0,0.3)] backdrop-blur-xl sm:hidden" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
+          <div className="mx-auto flex max-w-sm items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-aqua">
+                <span className="timer-dot h-2 w-2 shrink-0 rounded-full bg-aqua" />
+                <p className="truncate text-sm font-semibold">{activeTimer.category}</p>
+              </div>
+              <p className="mt-1 text-xs tabular-nums text-slate-400">{formatElapsed(liveElapsedSeconds)} · 生长中</p>
+            </div>
+            <button disabled={timerAction !== null} onClick={requestActivityFinish} className="flex h-12 shrink-0 items-center justify-center gap-2 rounded-lg bg-aqua px-4 text-sm font-bold text-ink active:scale-[0.985] disabled:cursor-wait disabled:opacity-60">
+              <CircleStop size={18} />结束并评分
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }
