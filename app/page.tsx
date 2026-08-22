@@ -194,7 +194,6 @@ export default function Home() {
   const [saving, setSaving] = useState<"activity" | "spend" | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [timerAction, setTimerAction] = useState<"starting" | "finishing" | null>(null);
-  const [pendingStopAt, setPendingStopAt] = useState<string | null>(null);
   const [timerNow, setTimerNow] = useState(() => Date.now());
   const [timerSchemaReady, setTimerSchemaReady] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -205,7 +204,6 @@ export default function Home() {
   const [goalSchemaReady, setGoalSchemaReady] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const goalClaimInFlight = useRef(false);
-  const growthPanelRef = useRef<HTMLDivElement>(null);
 
   // ---------- toast ----------
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
@@ -228,15 +226,11 @@ export default function Home() {
   }, [theme]);
 
   useEffect(() => {
-    if (!activeTimer) return;
+    if (!activeTimer || timerAction === "finishing") return;
     setTimerNow(Date.now());
     const interval = window.setInterval(() => setTimerNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
-  }, [activeTimer]);
-
-  useEffect(() => {
-    if (!activeTimer) setPendingStopAt(null);
-  }, [activeTimer]);
+  }, [activeTimer, timerAction]);
 
   useEffect(() => {
     if (categories.length === 0) setSelectedCat("");
@@ -356,13 +350,10 @@ export default function Home() {
   }, [focusScore, hours, minutes, rewardRate]);
 
   const liveElapsedSeconds = activeTimer ? elapsedSeconds(activeTimer.started_at, timerNow) : 0;
-  const settledActivitySeconds = activeTimer && pendingStopAt
-    ? Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()))
-    : liveElapsedSeconds;
   const timerPreview = useMemo(() => {
-    const result = calculateActivityRewards(settledActivitySeconds, focusScore, rewardRate);
+    const result = calculateActivityRewards(liveElapsedSeconds, focusScore, rewardRate);
     return { decimal: result.decimalHours, points: result.points, earned: result.earnedMinutes };
-  }, [focusScore, rewardRate, settledActivitySeconds]);
+  }, [focusScore, liveElapsedSeconds, rewardRate]);
 
   const rolling7Points = useMemo(() => {
     return sumRollingPoints(records, ROLLING_WEEK_DAYS);
@@ -538,21 +529,16 @@ export default function Home() {
     const { error } = await supabase.from("active_timers").update({ is_running: false }).eq("id", timerId).eq("user_id", userId);
     if (error) { showToast(`结束计时失败：${error.message}`, "error"); return false; }
     setActiveTimer(current => current?.id === timerId ? null : current);
-    setPendingStopAt(null);
     return true;
   }
 
-  function requestActivityFinish() {
-    if (!activeTimer || activeTimer.kind !== "activity") return;
-    setPendingStopAt(new Date().toISOString());
-    window.requestAnimationFrame(() => growthPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
-  }
-
   async function finishActivityTimer() {
-    if (!activeTimer || activeTimer.kind !== "activity" || !pendingStopAt || timerAction || !supabase || !userId) return;
+    if (!activeTimer || activeTimer.kind !== "activity" || timerAction || !supabase || !userId) return;
     unlockAudio(soundEnabled);
-    const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(pendingStopAt).getTime()));
-    if (seconds > 86400) { showToast("单次生长时间最多24小时", "error"); return; }
+    const endedAt = new Date().toISOString();
+    const endedAtMs = parseISO(endedAt).getTime();
+    const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, endedAtMs));
+    if (seconds > 86400) { showToast("单次成长时间最多24小时", "error"); return; }
     const reward = calculateActivityRewards(seconds, focusScore, rewardRate);
     const item: ActivityRecord = {
       id: activeTimer.id, user_id: userId, profile_id: userId,
@@ -560,8 +546,9 @@ export default function Home() {
       hours: Math.floor(seconds / 3600), minutes: Math.floor((seconds % 3600) / 60),
       decimal_hours: Number(reward.decimalHours.toFixed(6)), focus_score: focusScore,
       points: Number(reward.points.toFixed(4)), earned_minutes: Number(reward.earnedMinutes.toFixed(4)),
-      duration_seconds: seconds, created_at: pendingStopAt,
+      duration_seconds: seconds, created_at: endedAt,
     };
+    setTimerNow(endedAtMs);
     setTimerAction("finishing");
     try {
       const { error } = await supabase.from("activity_records").insert(item);
@@ -969,57 +956,37 @@ export default function Home() {
           </Panel>
           </div>
 
-          <div ref={growthPanelRef} className="scroll-mt-24">
-          <Panel title="生长时间" icon={<TreePine size={20} />}>
+          <Panel title="成长时间" icon={<TreePine size={20} />}>
             {activeTimer?.kind === "activity" ? (
-              pendingStopAt ? (
-                <div className="flex flex-col gap-4">
-                  <div className="rounded-lg border border-aqua/30 bg-aqua/[0.07] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: colorByCat(activeTimer.category || "") }} />
-                          <p className="truncate font-semibold text-slate-100">{activeTimer.category}</p>
-                        </div>
-                        <p className="mt-1 text-xs text-slate-500">结束于 {format(parseISO(pendingStopAt), "HH:mm:ss")}</p>
-                      </div>
-                      <p className="shrink-0 text-2xl font-semibold tabular-nums text-aqua">{formatElapsed(settledActivitySeconds)}</p>
+              <div className="timer-running flex flex-col gap-4 rounded-lg border border-aqua/35 bg-aqua/[0.07] p-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-aqua">
+                      <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-aqua" />
+                      <p className="truncate text-sm font-semibold">{activeTimer.category}</p>
                     </div>
+                    <p className="mt-2 text-xs text-slate-500">{format(parseISO(activeTimer.started_at), "HH:mm:ss")} 开始</p>
                   </div>
-                  <FocusScoreControl value={focusScore} onChange={setFocusScore} />
-                  <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-                    <Metric label="分钟" value={formatMinutes(settledActivitySeconds / 60)} />
-                    <Metric label="积分" value={timerPreview.points.toFixed(1)} />
-                    <Metric label="娱乐" value={`${formatMinutes(timerPreview.earned)}分`} />
-                  </div>
-                  <div className="grid grid-cols-[0.8fr_1.2fr] gap-3">
-                    <button disabled={timerAction !== null} onClick={() => { setPendingStopAt(null); setTimerNow(Date.now()); }} className="h-14 rounded-lg border border-line bg-elevated font-semibold text-slate-300 hover:border-slate-500">继续计时</button>
-                    <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">{timerAction === "finishing" ? "正在结算..." : "确认评分并结算"}</button>
+                  <div className="text-right">
+                    <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
+                    <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
                   </div>
                 </div>
-              ) : (
-                <div className="timer-running flex flex-col gap-4 rounded-lg border border-aqua/35 bg-aqua/[0.07] p-5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-aqua">
-                        <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-aqua" />
-                        <p className="truncate text-sm font-semibold">{activeTimer.category}</p>
-                      </div>
-                      <p className="mt-2 text-xs text-slate-500">{format(parseISO(activeTimer.started_at), "HH:mm:ss")} 开始</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
-                      <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
-                    </div>
-                  </div>
-                  <button disabled={timerAction !== null} onClick={requestActivityFinish} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-aqua/35 bg-aqua font-bold text-ink transition hover:bg-[#5bd3c8] active:scale-[0.985]"><CircleStop size={19} />结束并评分</button>
+                <FocusScoreControl value={focusScore} onChange={setFocusScore} />
+                <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                  <Metric label="分钟" value={formatMinutes(liveElapsedSeconds / 60)} />
+                  <Metric label="积分" value={timerPreview.points.toFixed(1)} />
+                  <Metric label="娱乐" value={`${formatMinutes(timerPreview.earned)}分`} />
                 </div>
-              )
+                <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
+                  <CircleStop size={19} />{timerAction === "finishing" ? "正在结算..." : "确认评分并结算"}
+                </button>
+              </div>
             ) : (
               categories.length === 0 ? (
                 <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加项目</button>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始生长时间">
+                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始成长时间">
                   {categories.map(c => (
                     <button key={c.id} disabled={activeTimer !== null || timerAction !== null} onClick={() => { setSelectedCat(c.name); void startTimer("activity", c.name); }}
                       className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-slate-500 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
@@ -1061,7 +1028,6 @@ export default function Home() {
               </details>
             )}
           </Panel>
-          </div>
 
           <Panel title="消耗娱乐时间" icon={<Flame size={20} />}>
             {activeTimer?.kind === "entertainment" ? (
@@ -1182,7 +1148,7 @@ export default function Home() {
                         </div>
                       )}
                       {item.kind === "activity" ? (
-                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 专注 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
+                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 成长效率 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
                       ) : item.kind === "spend" ? (
                         <p className="mt-1.5 text-sm text-slate-300"><span className="font-semibold text-coral">-{formatMinutes(item.amount || 0)} 分钟</span> 娱乐时间</p>
                       ) : (
@@ -1199,25 +1165,7 @@ export default function Home() {
             </div>
           </Panel>
         </section>
-        {activeTimer?.kind === "activity" && !pendingStopAt && <div aria-hidden="true" className="h-24 sm:hidden" />}
       </main>
-
-      {activeTimer?.kind === "activity" && !pendingStopAt && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line/90 bg-canvas/95 px-4 pt-3 shadow-[0_-12px_32px_rgba(0,0,0,0.3)] backdrop-blur-xl sm:hidden" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
-          <div className="mx-auto flex max-w-sm items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 text-aqua">
-                <span className="timer-dot h-2 w-2 shrink-0 rounded-full bg-aqua" />
-                <p className="truncate text-sm font-semibold">{activeTimer.category}</p>
-              </div>
-              <p className="mt-1 text-xs tabular-nums text-slate-400">{formatElapsed(liveElapsedSeconds)} · 生长中</p>
-            </div>
-            <button disabled={timerAction !== null} onClick={requestActivityFinish} className="flex h-12 shrink-0 items-center justify-center gap-2 rounded-lg bg-aqua px-4 text-sm font-bold text-ink active:scale-[0.985] disabled:cursor-wait disabled:opacity-60">
-              <CircleStop size={18} />结束并评分
-            </button>
-          </div>
-        </div>
-      )}
     </>
   );
 }
@@ -1253,10 +1201,10 @@ function FocusScoreControl({ value, onChange }: { value: number; onChange: (valu
   return (
     <div className="rounded-lg border border-line/80 bg-elevated p-4">
       <div className="mb-2 flex items-center justify-between">
-        <label className="text-sm font-semibold text-slate-300">专注评分</label>
+        <label className="text-sm font-semibold text-slate-300">成长效率</label>
         <span className="rounded-md bg-aqua/10 px-2.5 py-1 text-xl font-semibold tabular-nums text-aqua">{value}</span>
       </div>
-      <input aria-label="专注评分" className="focus-slider h-10 w-full" type="range" min="0" max="20" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <input aria-label="成长效率" className="focus-slider h-10 w-full" type="range" min="0" max="20" value={value} onChange={event => onChange(Number(event.target.value))} />
       <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>20</span></div>
     </div>
   );
