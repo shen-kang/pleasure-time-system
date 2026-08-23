@@ -44,6 +44,11 @@ function writeLocal(key: string, value: unknown) {
 }
 
 function clampNumber(value: number, min: number, max: number) { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
+function halfPointScore(value: unknown, fallback: number) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.round(clampNumber(numeric, 0, 10) * 2) / 2;
+}
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
 function formatRewardHours(minutes: number) { return Number((minutes / 60).toFixed(2)).toLocaleString("zh-CN", { maximumFractionDigits: 2 }); }
 function formatRewardRange(minimum: number, maximum: number) {
@@ -256,6 +261,7 @@ export default function Home() {
   const [settlementReveal, setSettlementReveal] = useState<SettlementReveal | null>(null);
   const goalClaimInFlight = useRef(false);
   const revealTimeoutRef = useRef<number | null>(null);
+  const rememberedScoresUserRef = useRef<string | null>(null);
 
   // ---------- toast ----------
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
@@ -337,6 +343,13 @@ export default function Home() {
      ]);
       if (rd) { setRecords(rd as ActivityRecord[]); writeLocal(rk, rd); }
       if (sd) { setSpends(sd as EntertainmentSpend[]); writeLocal(sk, sd); }
+      if (rd && sd && rememberedScoresUserRef.current !== uid) {
+        const latestGrowth = (rd as ActivityRecord[]).find(record => Number.isFinite(Number(record.focus_score)));
+        const latestPlay = (sd as EntertainmentSpend[]).find(spend => spend.enjoyment_score !== null && spend.enjoyment_score !== undefined);
+        if (latestGrowth) setFocusScore(halfPointScore(latestGrowth.focus_score, 10));
+        if (latestPlay) setEntertainmentScore(halfPointScore(latestPlay.enjoyment_score, 5));
+        rememberedScoresUserRef.current = uid;
+      }
       if (!timerError) { setActiveTimer((td as ActiveTimer | null) ?? null); setTimerSchemaReady(true); }
       else if (timerError.code === "42P01" || timerError.message.toLowerCase().includes("active_timers")) setTimerSchemaReady(false);
       if (cd) setCategories(cd as UserCategory[]);
@@ -619,7 +632,6 @@ export default function Home() {
         return;
       }
       setActiveTimer(data as ActiveTimer);
-      if (kind === "entertainment") setEntertainmentScore(5);
       setTimerNow(Date.now());
       showToast(kind === "activity" ? `${category}开始计时` : "游玩已开始");
     } catch {
@@ -739,7 +751,6 @@ export default function Home() {
       if (!cleared) return;
       setSpends(current => [saved.spend!, ...current.filter(spend => spend.id !== saved.spend!.id)]);
       playCue("entertainment", soundEnabled);
-      setEntertainmentScore(5);
       showToast(`实际 ${formatMinutes(actualMinutes)} 分钟，扣除 ${formatMinutes(amount)} 分钟`);
     } catch {
       showToast("网络连接失败，游玩时间尚未结算", "error");
@@ -884,7 +895,6 @@ export default function Home() {
       setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
       playCue("entertainment", soundEnabled);
       setSpendMinutes("");
-      setEntertainmentScore(5);
       showToast(`实际 ${formatMinutes(actualMinutes)} 分钟，扣除 ${formatMinutes(amount)} 分钟`);
     } catch {
       showToast("网络连接失败，本次游玩尚未保存", "error");
@@ -1073,10 +1083,15 @@ export default function Home() {
       {/* Category modal */}
       {showCatModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" onClick={() => setShowCatModal(false)}>
-          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border border-line bg-panel p-5 shadow-deep" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-semibold">设置</h3>
+          <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border border-line bg-panel p-5 shadow-deep" onClick={e => e.stopPropagation()}>
+            <div className="sticky top-0 z-20 -mx-5 -mt-5 mb-5 flex items-center justify-between border-b border-line bg-panel/95 px-5 py-3 backdrop-blur-xl">
+              <h3 id="settings-title" className="text-lg font-semibold">设置</h3>
+              <button aria-label="关闭设置" title="关闭设置" onClick={() => setShowCatModal(false)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line bg-elevated text-slate-300 transition hover:border-aqua/50 hover:text-aqua">
+                <X size={19} />
+              </button>
+            </div>
 
-            <section className="mt-5 border-t border-line pt-4">
+            <section>
               <p className="mb-3 text-sm font-semibold text-slate-300">显示模式</p>
               <div className="grid grid-cols-2 gap-1 rounded-lg bg-elevated p-1">
                 <button onClick={() => { if (theme !== "light") handleThemeToggle(); }} className={`flex h-11 items-center justify-center gap-2 rounded-md text-sm font-semibold ${theme === "light" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><Sun size={17} />白天</button>
