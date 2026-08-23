@@ -12,7 +12,9 @@ declare
   v_user_id uuid := auth.uid();
   v_now timestamptz := now();
   v_today date := (v_now at time zone 'Asia/Shanghai')::date;
-  v_reward_rate numeric(8, 2);
+  v_reward_rate_min numeric(8, 1);
+  v_reward_rate_max numeric(8, 1);
+  v_reward_rate numeric(8, 1);
   v_current_points numeric(12, 4);
   v_last_awarded_at timestamptz;
   v_window_started_at timestamptz;
@@ -26,12 +28,15 @@ begin
 
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_user_id::text, 0));
 
-  select coalesce(
-    (select settings.entertainment_minutes_per_point
-       from public.user_settings as settings
-      where settings.user_id = v_user_id),
-    4
-  ) into v_reward_rate;
+  select coalesce(settings.reward_rate_min, 2), coalesce(settings.reward_rate_max, 6)
+    into v_reward_rate_min, v_reward_rate_max
+    from public.user_settings as settings
+   where settings.user_id = v_user_id;
+
+  if not found then
+    v_reward_rate_min := 2;
+    v_reward_rate_max := 6;
+  end if;
 
   for v_goal in
     select *
@@ -78,6 +83,8 @@ begin
     end if;
 
     if v_current_points >= v_goal.target_points and v_can_claim then
+      v_reward_rate := v_reward_rate_min
+        + floor(pg_catalog.random() * (((v_reward_rate_max - v_reward_rate_min) * 10)::integer + 1))::integer / 10.0;
       return query
       insert into public.goal_rewards (
         user_id, reward_type, window_days, target_points, bonus_rate,

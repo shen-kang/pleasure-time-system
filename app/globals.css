@@ -208,6 +208,65 @@ textarea::selection,
   animation: timer-pulse 1.4s ease-in-out infinite;
 }
 
+@keyframes reward-shell-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes reward-dice-roll {
+  0% { transform: rotate(-10deg) scale(0.92); }
+  35% { transform: rotate(11deg) scale(1.05); }
+  70% { transform: rotate(-6deg) scale(0.98); }
+  100% { transform: rotate(0) scale(1); }
+}
+
+@keyframes reward-scan-move {
+  from { transform: translateX(-105%); }
+  to { transform: translateX(210%); }
+}
+
+@keyframes reward-result-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes reward-shine {
+  from { transform: translateX(-160%) skewX(-16deg); }
+  to { transform: translateX(250%) skewX(-16deg); }
+}
+
+.reward-reveal-shell {
+  animation: reward-shell-in 220ms ease-out;
+}
+
+.reward-dice-stage {
+  animation: reward-dice-roll 560ms ease-in-out infinite alternate;
+  box-shadow: 0 0 36px rgb(var(--aqua-rgb) / 0.16);
+}
+
+.reward-scan > span {
+  animation: reward-scan-move 620ms ease-in-out infinite;
+}
+
+.reward-result-enter {
+  animation: reward-result-in 260ms ease-out;
+}
+
+.reward-result-hero::after {
+  position: absolute;
+  inset: 0 auto 0 -30%;
+  width: 28%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.14), transparent);
+  content: "";
+  pointer-events: none;
+  animation: reward-shine 900ms 120ms ease-out both;
+}
+
+.reward-glow-standard { box-shadow: inset 0 0 34px rgb(52 211 153 / 0.08); }
+.reward-glow-advanced { box-shadow: inset 0 0 42px rgb(var(--aqua-rgb) / 0.12); }
+.reward-glow-rare { box-shadow: inset 0 0 48px rgb(232 121 249 / 0.12); }
+.reward-glow-legendary { box-shadow: inset 0 0 54px rgb(252 211 77 / 0.14), 0 0 30px rgb(252 211 77 / 0.08); }
+
 details > summary::-webkit-details-marker {
   display: none;
 }

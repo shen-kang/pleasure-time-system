@@ -1,20 +1,21 @@
 "use client";
 
 import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, RefreshCw, Settings, Sun, Trash2, TreePine, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
+import { ArrowDown, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Dices, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, RefreshCw, Settings, Sparkles, Sun, Trash2, TreePine, Volume2, VolumeX, Wifi, WifiOff, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase, hasSupabaseConfig } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
-import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateGoalBonusRange, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
 
 const DAILY_TARGET = 80;
 const ROLLING_WEEK_DAYS = 7;
 const ROLLING_MONTH_DAYS = 30;
 const ROLLING_WEEK_TARGET = DAILY_TARGET * ROLLING_WEEK_DAYS;
 const ROLLING_MONTH_TARGET = DAILY_TARGET * ROLLING_MONTH_DAYS;
-const DEFAULT_REWARD_RATE = 4;
+const DEFAULT_REWARD_RATE_MIN = 2;
+const DEFAULT_REWARD_RATE_MAX = 6;
 const DAILY_POINT_TICK_STEP = 10;
 const HOUR_TICK_STEP = 2;
 const recordStoragePrefix = "pleasure-records-";
@@ -45,6 +46,25 @@ function decimalHours(hours: number, minutes: number) { return hours + minutes /
 function clampNumber(value: number, min: number, max: number) { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
 function formatRewardHours(minutes: number) { return Number((minutes / 60).toFixed(2)).toLocaleString("zh-CN", { maximumFractionDigits: 2 }); }
+function formatRewardRange(minimum: number, maximum: number) {
+  const lower = Math.min(minimum, maximum);
+  const upper = Math.max(minimum, maximum);
+  return lower === upper ? formatMinutes(lower) : `${formatMinutes(lower)}–${formatMinutes(upper)}`;
+}
+function secureRandomValue() {
+  if (typeof crypto === "undefined" || !crypto.getRandomValues) return Math.random();
+  const value = new Uint32Array(1);
+  crypto.getRandomValues(value);
+  return value[0] / 4294967296;
+}
+function rewardTier(rate: number, minimum: number, maximum: number) {
+  if (maximum === minimum) return { label: "固定奖励", tone: "text-aqua", glow: "reward-glow-advanced" };
+  const progress = (rate - minimum) / (maximum - minimum);
+  if (progress >= 0.85) return { label: "闪耀掉落", tone: "text-amber-300", glow: "reward-glow-legendary" };
+  if (progress >= 0.6) return { label: "稀有奖励", tone: "text-fuchsia-300", glow: "reward-glow-rare" };
+  if (progress >= 0.3) return { label: "进阶奖励", tone: "text-aqua", glow: "reward-glow-advanced" };
+  return { label: "成长收获", tone: "text-emerald-300", glow: "reward-glow-standard" };
+}
 function createSteppedTicks(minimum: number, maximum: number, step: number) {
   const count = Math.round((maximum - minimum) / step);
   return Array.from({ length: count + 1 }, (_, index) => minimum + index * step);
@@ -147,6 +167,15 @@ type HistoryItem = {
   duration_seconds?: number | null;
   reward_type?: GoalRewardType;
   bonus_points?: number;
+  reward_rate?: number | null;
+};
+
+type SettlementReveal = {
+  activity: ActivityRecord;
+  goalRewards: GoalReward[];
+  rangeMinimum: number;
+  rangeMaximum: number;
+  revealed: boolean;
 };
 
 export default function Home() {
@@ -198,12 +227,16 @@ export default function Home() {
   const [timerSchemaReady, setTimerSchemaReady] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [theme, setTheme] = useState<ThemeMode>("dark");
-  const [rewardRate, setRewardRate] = useState(DEFAULT_REWARD_RATE);
-  const [rewardRateInput, setRewardRateInput] = useState(String(DEFAULT_REWARD_RATE));
+  const [rewardRateMin, setRewardRateMin] = useState(DEFAULT_REWARD_RATE_MIN);
+  const [rewardRateMax, setRewardRateMax] = useState(DEFAULT_REWARD_RATE_MAX);
+  const [rewardRateMinInput, setRewardRateMinInput] = useState(String(DEFAULT_REWARD_RATE_MIN));
+  const [rewardRateMaxInput, setRewardRateMaxInput] = useState(String(DEFAULT_REWARD_RATE_MAX));
   const [settingsSchemaReady, setSettingsSchemaReady] = useState(true);
   const [goalSchemaReady, setGoalSchemaReady] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [settlementReveal, setSettlementReveal] = useState<SettlementReveal | null>(null);
   const goalClaimInFlight = useRef(false);
+  const revealTimeoutRef = useRef<number | null>(null);
 
   // ---------- toast ----------
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
@@ -231,6 +264,10 @@ export default function Home() {
     const interval = window.setInterval(() => setTimerNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, [activeTimer, timerAction]);
+
+  useEffect(() => () => {
+    if (revealTimeoutRef.current !== null) window.clearTimeout(revealTimeoutRef.current);
+  }, []);
 
   useEffect(() => {
     if (categories.length === 0) setSelectedCat("");
@@ -275,7 +312,7 @@ export default function Home() {
        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("active_timers").select("*").eq("user_id", uid).eq("is_running", true).maybeSingle(),
        recClient.from("categories").select("*").eq("user_id", uid).is("archived_at", null).order("created_at"),
-       recClient.from("user_settings").select("*").eq("user_id", uid).maybeSingle(),
+       recClient.from("user_settings").select("user_id, entertainment_minutes_per_point, reward_rate_min, reward_rate_max, theme, sound_enabled, updated_at").eq("user_id", uid).maybeSingle(),
        recClient.from("goal_rewards").select("*").eq("user_id", uid).order("awarded_at", { ascending: false }),
      ]);
       if (rd) { setRecords(rd as ActivityRecord[]); writeLocal(rk, rd); }
@@ -295,17 +332,24 @@ export default function Home() {
         setSettingsSchemaReady(true);
         if (settingsData) {
           const settings = settingsData as UserSettings;
-          const rate = Number(settings.entertainment_minutes_per_point);
-          setRewardRate(rate); setRewardRateInput(String(rate));
+          const minimum = Number(settings.reward_rate_min ?? DEFAULT_REWARD_RATE_MIN);
+          const maximum = Number(settings.reward_rate_max ?? DEFAULT_REWARD_RATE_MAX);
+          setRewardRateMin(minimum); setRewardRateMax(maximum);
+          setRewardRateMinInput(String(minimum)); setRewardRateMaxInput(String(maximum));
           setTheme(settings.theme); setSoundEnabled(settings.sound_enabled);
           writeLocal(soundStorageKey, settings.sound_enabled);
         } else {
           await recClient.from("user_settings").insert({
-            user_id: uid, entertainment_minutes_per_point: DEFAULT_REWARD_RATE,
+            user_id: uid,
+            entertainment_minutes_per_point: (DEFAULT_REWARD_RATE_MIN + DEFAULT_REWARD_RATE_MAX) / 2,
+            reward_rate_min: DEFAULT_REWARD_RATE_MIN,
+            reward_rate_max: DEFAULT_REWARD_RATE_MAX,
             theme: "dark", sound_enabled: true,
           });
         }
-      } else if (settingsError.code === "42P01" || settingsError.message.toLowerCase().includes("user_settings")) setSettingsSchemaReady(false);
+      } else {
+        setSettingsSchemaReady(false);
+      }
     };
     load();
 
@@ -345,15 +389,25 @@ export default function Home() {
 
   const preview = useMemo(() => {
     const h = clampNumber(Number(hours), 0, 24), m = clampNumber(Number(minutes), 0, 59);
-    const result = calculateActivityRewards(h * 3600 + m * 60, focusScore, rewardRate);
-    return { decimal: result.decimalHours, points: result.points, earned: result.earnedMinutes };
-  }, [focusScore, hours, minutes, rewardRate]);
+    const result = calculateActivityRewardRange(h * 3600 + m * 60, focusScore, rewardRateMin, rewardRateMax);
+    return {
+      decimal: result.decimalHours,
+      points: result.points,
+      earnedMinimum: result.minimumEarnedMinutes,
+      earnedMaximum: result.maximumEarnedMinutes,
+    };
+  }, [focusScore, hours, minutes, rewardRateMax, rewardRateMin]);
 
   const liveElapsedSeconds = activeTimer ? elapsedSeconds(activeTimer.started_at, timerNow) : 0;
   const timerPreview = useMemo(() => {
-    const result = calculateActivityRewards(liveElapsedSeconds, focusScore, rewardRate);
-    return { decimal: result.decimalHours, points: result.points, earned: result.earnedMinutes };
-  }, [focusScore, liveElapsedSeconds, rewardRate]);
+    const result = calculateActivityRewardRange(liveElapsedSeconds, focusScore, rewardRateMin, rewardRateMax);
+    return {
+      decimal: result.decimalHours,
+      points: result.points,
+      earnedMinimum: result.minimumEarnedMinutes,
+      earnedMaximum: result.maximumEarnedMinutes,
+    };
+  }, [focusScore, liveElapsedSeconds, rewardRateMax, rewardRateMin]);
 
   const rolling7Points = useMemo(() => {
     return sumRollingPoints(records, ROLLING_WEEK_DAYS);
@@ -372,17 +426,18 @@ export default function Home() {
       const currentPoints = goal.type === "daily"
         ? totals.todayPoints
         : sumGoalRoundPoints(records, goal.days, latestReward?.awarded_at);
-      const previewBonus = calculateGoalBonus(goal.targetPoints, goal.bonusRate, rewardRate);
+      const previewBonus = calculateGoalBonusRange(goal.targetPoints, goal.bonusRate, rewardRateMin, rewardRateMax);
       return {
         ...goal,
         currentPoints,
         latestReward,
         dailyClaimed,
         bonusPoints: previewBonus.bonusPoints,
-        earnedMinutes: previewBonus.earnedMinutes,
+        minimumEarnedMinutes: previewBonus.minimumEarnedMinutes,
+        maximumEarnedMinutes: previewBonus.maximumEarnedMinutes,
       };
     });
-  }, [goalRewards, records, rewardRate, totals.todayPoints]);
+  }, [goalRewards, records, rewardRateMax, rewardRateMin, totals.todayPoints]);
 
   const targetGap = useMemo(() => {
     const weekGap = Number((rolling7Points - ROLLING_WEEK_TARGET).toFixed(1));
@@ -464,6 +519,8 @@ export default function Home() {
       category: r.category, hours: r.hours, minutes: r.minutes,
       focus_score: r.focus_score, points: r.points, earned_minutes: r.earned_minutes,
       duration_seconds: r.duration_seconds,
+      reward_rate: r.entertainment_minutes_per_point
+        ?? (Number(r.points) > 0 ? Number(r.earned_minutes) / Number(r.points) : null),
     }));
     const sps: HistoryItem[] = spends.map(s => ({
       id: s.id + "-spend", kind: "spend" as const, created_at: s.created_at, amount: s.minutes, duration_seconds: s.duration_seconds,
@@ -471,6 +528,7 @@ export default function Home() {
     const rewards: HistoryItem[] = goalRewards.map(reward => ({
       id: reward.id + "-reward", kind: "reward" as const, created_at: reward.awarded_at,
       amount: Number(reward.earned_minutes), reward_type: reward.reward_type, bonus_points: Number(reward.bonus_points),
+      reward_rate: Number(reward.entertainment_minutes_per_point),
     }));
     return [...acts, ...sps, ...rewards].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }, [goalRewards, records, spends]);
@@ -532,36 +590,63 @@ export default function Home() {
     return true;
   }
 
+  async function insertOrLoadActivity(item: ActivityRecord) {
+    if (!supabase || !userId) return { record: item, error: null as { code?: string; message: string } | null };
+    const inserted = await supabase.from("activity_records").insert({ ...item, user_id: userId }).select("*").single();
+    if (!inserted.error) return { record: inserted.data as ActivityRecord, error: null };
+    if (inserted.error.code !== "23505") return { record: null, error: inserted.error };
+
+    const existing = await supabase.from("activity_records").select("*").eq("id", item.id).eq("user_id", userId).single();
+    return existing.error
+      ? { record: null, error: existing.error }
+      : { record: existing.data as ActivityRecord, error: null };
+  }
+
+  function presentSettlement(activity: ActivityRecord, claimedRewards: GoalReward[]) {
+    if (revealTimeoutRef.current !== null) window.clearTimeout(revealTimeoutRef.current);
+    setSettlementReveal({
+      activity,
+      goalRewards: claimedRewards,
+      rangeMinimum: rewardRateMin,
+      rangeMaximum: rewardRateMax,
+      revealed: false,
+    });
+    revealTimeoutRef.current = window.setTimeout(() => {
+      setSettlementReveal(current => current ? { ...current, revealed: true } : null);
+      playCue("activity", soundEnabled);
+      revealTimeoutRef.current = null;
+    }, 1200);
+  }
+
   async function finishActivityTimer() {
     if (!activeTimer || activeTimer.kind !== "activity" || timerAction || !supabase || !userId) return;
+    if (!settingsSchemaReady) { showToast("请先完成随机奖励数据库升级", "error"); return; }
     unlockAudio(soundEnabled);
     const endedAt = new Date().toISOString();
     const endedAtMs = parseISO(endedAt).getTime();
     const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, endedAtMs));
     if (seconds > 86400) { showToast("单次成长时间最多24小时", "error"); return; }
-    const reward = calculateActivityRewards(seconds, focusScore, rewardRate);
+    const drawnRewardRate = drawRewardRate(rewardRateMin, rewardRateMax, secureRandomValue());
+    const reward = calculateActivityRewards(seconds, focusScore, drawnRewardRate);
     const item: ActivityRecord = {
       id: activeTimer.id, user_id: userId, profile_id: userId,
       category: activeTimer.category || "未分类",
       hours: Math.floor(seconds / 3600), minutes: Math.floor((seconds % 3600) / 60),
       decimal_hours: Number(reward.decimalHours.toFixed(6)), focus_score: focusScore,
       points: Number(reward.points.toFixed(4)), earned_minutes: Number(reward.earnedMinutes.toFixed(4)),
+      entertainment_minutes_per_point: drawnRewardRate,
       duration_seconds: seconds, created_at: endedAt,
     };
     setTimerNow(endedAtMs);
     setTimerAction("finishing");
     try {
-      const { error } = await supabase.from("activity_records").insert(item);
-      if (error && error.code !== "23505") { showToast(`保存失败：${error.message}`, "error"); return; }
+      const saved = await insertOrLoadActivity(item);
+      if (saved.error || !saved.record) { showToast(`保存失败：${saved.error?.message || "未返回活动记录"}`, "error"); return; }
       const claimedRewards = await claimGoalRewards();
       const cleared = await clearTimer(activeTimer.id);
       if (!cleared) return;
-      if (!error) setRecords(current => [item, ...current.filter(record => record.id !== item.id)]);
-      playCue("activity", soundEnabled);
-      const bonusMinutes = claimedRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
-      showToast(bonusMinutes > 0
-        ? `完成！活动 +${formatMinutes(item.earned_minutes)} 分钟，目标奖励 +${formatMinutes(bonusMinutes)} 分钟`
-        : `完成！+${formatMinutes(item.earned_minutes)} 分钟娱乐时间`);
+      setRecords(current => [saved.record!, ...current.filter(record => record.id !== saved.record!.id)]);
+      presentSettlement(saved.record, claimedRewards);
     } catch {
       showToast("网络连接失败，活动尚未结算", "error");
     } finally {
@@ -596,7 +681,7 @@ export default function Home() {
     }
   }
 
-  async function persistSettings(nextRate: number, nextTheme: ThemeMode, nextSoundEnabled: boolean) {
+  async function persistSettings(nextMinimum: number, nextMaximum: number, nextTheme: ThemeMode, nextSoundEnabled: boolean) {
     if (!supabase || !userId || !settingsSchemaReady) {
       if (!settingsSchemaReady) showToast("请先完成个人设置的数据库升级", "error");
       return false;
@@ -604,7 +689,9 @@ export default function Home() {
     setSavingSettings(true);
     const { error } = await supabase.from("user_settings").upsert({
       user_id: userId,
-      entertainment_minutes_per_point: nextRate,
+      entertainment_minutes_per_point: Number(((nextMinimum + nextMaximum) / 2).toFixed(2)),
+      reward_rate_min: nextMinimum,
+      reward_rate_max: nextMaximum,
       theme: nextTheme,
       sound_enabled: nextSoundEnabled,
       updated_at: new Date().toISOString(),
@@ -619,58 +706,65 @@ export default function Home() {
     if (next) playCue("activity", true);
     setSoundEnabled(next);
     writeLocal(soundStorageKey, next);
-    void persistSettings(rewardRate, theme, next);
+    void persistSettings(rewardRateMin, rewardRateMax, theme, next);
   }
 
   function handleThemeToggle() {
     const next: ThemeMode = theme === "dark" ? "light" : "dark";
     setTheme(next);
-    void persistSettings(rewardRate, next, soundEnabled);
+    void persistSettings(rewardRateMin, rewardRateMax, next, soundEnabled);
   }
 
-  async function saveRewardRate() {
-    const next = Number(rewardRateInput);
-    if (!Number.isFinite(next) || next <= 0 || next > 60) {
-      showToast("兑换系数需大于0且不超过60", "error");
+  async function saveRewardRange() {
+    const nextMinimum = Number(rewardRateMinInput);
+    const nextMaximum = Number(rewardRateMaxInput);
+    if (![nextMinimum, nextMaximum].every(value => Number.isFinite(value) && value >= 0.1 && value <= 60)) {
+      showToast("兑换范围需在0.1到60之间", "error");
       return;
     }
-    const rounded = Number(next.toFixed(2));
-    const saved = await persistSettings(rounded, theme, soundEnabled);
+    if (nextMinimum > nextMaximum) {
+      showToast("最低值不能高于最高值", "error");
+      return;
+    }
+    const roundedMinimum = Number(nextMinimum.toFixed(1));
+    const roundedMaximum = Number(nextMaximum.toFixed(1));
+    const saved = await persistSettings(roundedMinimum, roundedMaximum, theme, soundEnabled);
     if (!saved) return;
-    setRewardRate(rounded); setRewardRateInput(String(rounded));
-    showToast(`兑换系数已改为 ${rounded}`);
+    setRewardRateMin(roundedMinimum); setRewardRateMax(roundedMaximum);
+    setRewardRateMinInput(String(roundedMinimum)); setRewardRateMaxInput(String(roundedMaximum));
+    showToast(`随机范围已改为 ${roundedMinimum}～${roundedMaximum}`);
   }
 
   async function addRecord() {
     if (saving) return;
+    if (!settingsSchemaReady) { showToast("请先完成随机奖励数据库升级", "error"); return; }
     unlockAudio(soundEnabled);
     const h = clampNumber(Math.floor(Number(hours)), 0, 24), m = clampNumber(Math.floor(Number(minutes)), 0, 59);
     if (!selectedCat) { showToast("请先选择项目", "error"); return; }
     if (h === 0 && m === 0) { showToast("请填写时间", "error"); return; }
     const dec = decimalHours(h, m), pts = dec * focusScore;
+    const drawnRewardRate = drawRewardRate(rewardRateMin, rewardRateMax, secureRandomValue());
     const item: ActivityRecord = {
       id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "",
       category: selectedCat, hours: h, minutes: m, decimal_hours: Number(dec.toFixed(6)),
-      focus_score: focusScore, points: Number(pts.toFixed(4)), earned_minutes: Number((pts * rewardRate).toFixed(4)),
+      focus_score: focusScore,
+      points: Number(pts.toFixed(4)),
+      earned_minutes: Number((pts * drawnRewardRate).toFixed(4)),
+      entertainment_minutes_per_point: drawnRewardRate,
       created_at: new Date().toISOString(),
     };
     setSaving("activity");
     try {
-      if (supabase && userId) {
-        const { error } = await supabase.from("activity_records").insert({ ...item, user_id: userId });
-        if (error) {
-          const blockedByOldCategoryRule = error.message.toLowerCase().includes("category") && error.message.toLowerCase().includes("check");
-          showToast(blockedByOldCategoryRule ? "数据库需要升级后才能记录自定义项目" : `保存失败：${error.message}`, "error");
-          return;
-        }
+      const saved = await insertOrLoadActivity(item);
+      if (saved.error || !saved.record) {
+        const message = saved.error?.message || "未返回活动记录";
+        const blockedByOldCategoryRule = message.toLowerCase().includes("category") && message.toLowerCase().includes("check");
+        showToast(blockedByOldCategoryRule ? "数据库需要升级后才能记录自定义项目" : `保存失败：${message}`, "error");
+        return;
       }
       const claimedRewards = await claimGoalRewards();
-      setRecords(current => [item, ...current.filter(record => record.id !== item.id)]);
-      playCue("activity", soundEnabled);
-      const bonusMinutes = claimedRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
-      showToast(bonusMinutes > 0
-        ? `记录成功！活动 +${formatMinutes(item.earned_minutes)} 分钟，目标奖励 +${formatMinutes(bonusMinutes)} 分钟`
-        : `记录成功！+${formatMinutes(item.earned_minutes)} 分钟娱乐时间`);
+      setRecords(current => [saved.record, ...current.filter(record => record.id !== saved.record!.id)]);
+      presentSettlement(saved.record, claimedRewards);
     } catch {
       showToast("网络连接失败，本次活动尚未保存", "error");
     } finally {
@@ -767,9 +861,78 @@ export default function Home() {
   if (authLoading) return <main className="flex min-h-screen items-center justify-center"><p className="text-slate-400">加载中...</p></main>;
 
   const colorByCat = (name: string) => categories.find(c => c.name === name)?.color || fallbackCategoryColor(name);
+  const revealedRewardRate = Number(settlementReveal?.activity.entertainment_minutes_per_point || 0);
+  const revealedTier = rewardTier(revealedRewardRate, settlementReveal?.rangeMinimum || 0, settlementReveal?.rangeMaximum || 0);
+  const revealedBonusMinutes = settlementReveal?.goalRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0) || 0;
+  const revealedTotalMinutes = Number(settlementReveal?.activity.earned_minutes || 0) + revealedBonusMinutes;
 
   return (
     <>
+      {settlementReveal && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={() => settlementReveal.revealed && setSettlementReveal(null)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="settlement-title" aria-live="polite" className="reward-reveal-shell relative max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border border-aqua/30 bg-panel p-5 shadow-deep" onClick={event => event.stopPropagation()}>
+            {!settlementReveal.revealed ? (
+              <div className="flex min-h-[360px] flex-col items-center justify-center text-center">
+                <div className="reward-dice-stage flex h-24 w-24 items-center justify-center rounded-lg border border-aqua/30 bg-aqua/10 text-aqua">
+                  <Dices size={46} strokeWidth={1.7} />
+                </div>
+                <p id="settlement-title" className="mt-7 text-xl font-semibold text-slate-100">正在开启成长奖励</p>
+                <p className="mt-2 text-sm text-slate-500">本次奖池 {formatMinutes(settlementReveal.rangeMinimum)}～{formatMinutes(settlementReveal.rangeMaximum)} 分钟/积分</p>
+                <div className="reward-scan mt-8 h-1.5 w-44 overflow-hidden rounded-full bg-elevated"><span className="block h-full w-1/2 rounded-full bg-aqua" /></div>
+              </div>
+            ) : (
+              <div className="reward-result-enter">
+                <button aria-label="关闭奖励结果" title="关闭" onClick={() => setSettlementReveal(null)} className="absolute right-3 top-3 z-10 flex h-10 w-10 items-center justify-center rounded-lg bg-elevated/80 text-slate-400 transition hover:bg-line hover:text-slate-100"><X size={18} /></button>
+                <div className={`reward-result-hero ${revealedTier.glow} relative overflow-hidden rounded-lg border border-line bg-canvas px-5 py-7 text-center`}>
+                  <Sparkles className={`absolute left-4 top-4 ${revealedTier.tone}`} size={19} />
+                  <Sparkles className={`absolute bottom-5 right-4 ${revealedTier.tone}`} size={15} />
+                  <p className={`text-xs font-bold tracking-normal ${revealedTier.tone}`}>{revealedTier.label}</p>
+                  <p id="settlement-title" className="mt-3 text-sm font-semibold text-slate-400">本次成长获得</p>
+                  <div className="mt-1 flex items-baseline justify-center gap-1 text-aqua">
+                    <span className="text-5xl font-semibold tabular-nums">+{formatMinutes(Number(settlementReveal.activity.earned_minutes))}</span>
+                    <span className="text-sm font-semibold">分钟</span>
+                  </div>
+                  <div className="mx-auto mt-5 inline-flex items-center gap-2 rounded-lg border border-aqua/25 bg-aqua/10 px-3 py-2">
+                    <Dices size={17} className="text-aqua" />
+                    <span className="text-xs text-slate-400">本次随机值</span>
+                    <span className="font-bold tabular-nums text-slate-100">{revealedRewardRate.toFixed(1)} 分钟/积分</span>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-elevated/60 py-3 text-center">
+                  <Metric label="成长时间" value={`${formatMinutes(Number(settlementReveal.activity.decimal_hours) * 60)}分`} />
+                  <Metric label="成长效率" value={String(settlementReveal.activity.focus_score)} />
+                  <Metric label="本次积分" value={Number(settlementReveal.activity.points).toFixed(1)} />
+                </div>
+
+                {settlementReveal.goalRewards.length > 0 && (
+                  <div className="mt-4 border-t border-line pt-4">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-emerald-300"><Gift size={17} /><p className="text-sm font-semibold">同时达成目标</p></div>
+                      <p className="text-sm font-bold tabular-nums text-aqua">+{formatMinutes(revealedBonusMinutes)} 分钟</p>
+                    </div>
+                    <div className="space-y-2">
+                      {settlementReveal.goalRewards.map(reward => (
+                        <div key={reward.id} className="flex items-center justify-between gap-3 text-xs text-slate-500">
+                          <span>{goalRewardLabel(reward.reward_type)}</span>
+                          <span className="tabular-nums">随机值 {Number(reward.entertainment_minutes_per_point).toFixed(1)} · +{formatMinutes(Number(reward.earned_minutes))} 分钟</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-4 flex items-center justify-between border-t border-line pt-3 text-sm font-semibold">
+                      <span className="text-slate-400">本次合计入账</span>
+                      <span className="tabular-nums text-aqua">+{formatMinutes(revealedTotalMinutes)} 分钟</span>
+                    </div>
+                  </div>
+                )}
+
+                <button onClick={() => setSettlementReveal(null)} className="primary-button mt-5"><CheckCircle2 size={19} />收下奖励</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Toast */}
       {toast && (
         <div className="toast-animate fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-[100] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2">
@@ -837,15 +1000,32 @@ export default function Home() {
             </section>
 
             <section className="mt-5 border-t border-line pt-4">
-              <label htmlFor="reward-rate" className="text-sm font-semibold text-slate-300">娱乐时间兑换系数</label>
-              <div className="mt-3 flex gap-2">
-                <div className="relative min-w-0 flex-1">
-                  <input id="reward-rate" type="number" inputMode="decimal" min="0.01" max="60" step="0.1" value={rewardRateInput} onChange={event => setRewardRateInput(event.target.value)} className="h-12 w-full rounded-lg border border-line bg-canvas px-3 pr-20 text-lg font-semibold tabular-nums text-slate-100 outline-none focus:border-aqua" />
-                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">分钟/积分</span>
-                </div>
-                <button disabled={savingSettings} onClick={saveRewardRate} className="h-12 rounded-lg bg-aqua px-4 text-sm font-bold text-ink disabled:opacity-50">保存</button>
+              <div className="flex items-center gap-2">
+                <Dices size={17} className="text-aqua" />
+                <p className="text-sm font-semibold text-slate-300">随机兑换范围</p>
               </div>
-              <p className="mt-2 text-xs tabular-nums text-slate-500">10 积分 = {formatMinutes((Number(rewardRateInput) || 0) * 10)} 分钟</p>
+              {!settingsSchemaReady && <p className="mt-3 rounded-lg border border-coral/30 bg-coral/10 px-3 py-2 text-xs leading-5 text-coral">随机奖励数据库尚未升级，升级前不会产生新的活动结算。</p>}
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <label className="min-w-0">
+                  <span className="mb-1.5 block text-xs text-slate-500">最低值</span>
+                  <div className="relative">
+                    <input aria-label="最低兑换值" type="number" inputMode="decimal" min="0.1" max="60" step="0.1" value={rewardRateMinInput} onChange={event => setRewardRateMinInput(event.target.value)} className="h-12 w-full rounded-lg border border-line bg-canvas px-3 pr-8 text-lg font-semibold tabular-nums text-slate-100 outline-none focus:border-aqua" />
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">分</span>
+                  </div>
+                </label>
+                <label className="min-w-0">
+                  <span className="mb-1.5 block text-xs text-slate-500">最高值</span>
+                  <div className="relative">
+                    <input aria-label="最高兑换值" type="number" inputMode="decimal" min="0.1" max="60" step="0.1" value={rewardRateMaxInput} onChange={event => setRewardRateMaxInput(event.target.value)} className="h-12 w-full rounded-lg border border-line bg-canvas px-3 pr-8 text-lg font-semibold tabular-nums text-slate-100 outline-none focus:border-aqua" />
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">分</span>
+                  </div>
+                </label>
+              </div>
+              <div className="mt-3 rounded-lg border border-line bg-elevated px-3 py-2.5 text-xs leading-5 text-slate-500">
+                <p>每 1 积分随机兑换 {formatRewardRange(Number(rewardRateMinInput) || 0, Number(rewardRateMaxInput) || 0)} 分钟</p>
+                <p className="tabular-nums">10 积分奖池 {formatRewardRange((Number(rewardRateMinInput) || 0) * 10, (Number(rewardRateMaxInput) || 0) * 10)} 分钟 · 长期均值 {formatMinutes(((Number(rewardRateMinInput) || 0) + (Number(rewardRateMaxInput) || 0)) * 5)} 分钟</p>
+              </div>
+              <button disabled={savingSettings || !settingsSchemaReady} onClick={saveRewardRange} className="mt-3 h-12 w-full rounded-lg bg-aqua text-sm font-bold text-ink disabled:opacity-50">{savingSettings ? "正在保存" : "保存随机范围"}</button>
             </section>
 
             <section className="mt-5 border-t border-line pt-4">
@@ -916,7 +1096,6 @@ export default function Home() {
               {goalProgress.map((goal, index) => {
                 const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
                 const reached = goal.currentPoints >= goal.targetPoints;
-                const displayedMinutes = goal.dailyClaimed ? Number(goal.latestReward?.earned_minutes || 0) : goal.earnedMinutes;
                 const hasStartedNewRound = goal.type !== "daily" && Boolean(goal.latestReward);
                 return (
                   <div key={goal.type} className={`${index >= 2 && !showLongGoals ? "hidden sm:block" : ""} py-4 first:pt-0 last:pb-0`}>
@@ -926,14 +1105,18 @@ export default function Home() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <p className="font-semibold text-slate-100">{goal.label}</p>
-                            <span className="text-xs font-semibold text-slate-500">奖励 {Math.round(goal.bonusRate * 100)}%</span>
+                            <span className="text-xs font-semibold text-slate-500">奖励 {Math.round(goal.bonusRate * 100)}% · 随机兑换</span>
                           </div>
                           <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} {goal.type === "daily" ? "今日积分" : "本轮积分"}</p>
                         </div>
                       </div>
                       <div className="shrink-0 text-right">
                         <p className={`text-sm font-semibold tabular-nums ${goal.dailyClaimed ? "text-emerald-400" : "text-aqua"}`}>+{formatMinutes(goal.bonusPoints)} 分</p>
-                        <p className="mt-1 text-xs tabular-nums text-slate-500">+{formatRewardHours(displayedMinutes)} 小时</p>
+                        <p className="mt-1 text-xs tabular-nums text-slate-500">
+                          {goal.dailyClaimed
+                            ? `+${formatRewardHours(Number(goal.latestReward?.earned_minutes || 0))} 小时`
+                            : `+${formatRewardRange(goal.minimumEarnedMinutes / 60, goal.maximumEarnedMinutes / 60)} 小时`}
+                        </p>
                       </div>
                     </div>
                     <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
@@ -976,10 +1159,10 @@ export default function Home() {
                 <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
                   <Metric label="分钟" value={formatMinutes(liveElapsedSeconds / 60)} />
                   <Metric label="积分" value={timerPreview.points.toFixed(1)} />
-                  <Metric label="娱乐" value={`${formatMinutes(timerPreview.earned)}分`} />
+                  <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
                 </div>
                 <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                  <CircleStop size={19} />{timerAction === "finishing" ? "正在结算..." : "确认评分并结算"}
+                  <Dices size={19} />{timerAction === "finishing" ? "正在开奖..." : "确认评分并开奖"}
                 </button>
               </div>
             ) : (
@@ -1021,9 +1204,9 @@ export default function Home() {
                   <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
                     <Metric label="小时" value={preview.decimal.toFixed(2)} />
                     <Metric label="积分" value={preview.points.toFixed(1)} />
-                    <Metric label="娱乐" value={`${formatMinutes(preview.earned)}分`} />
+                    <Metric compact label="奖池(分钟)" value={formatRewardRange(preview.earnedMinimum, preview.earnedMaximum)} />
                   </div>
-                  <button disabled={saving !== null} onClick={addRecord} className="primary-button group">{saving === "activity" ? "正在保存..." : <><span>保存补记</span><ArrowRight className="transition-transform group-hover:translate-x-0.5" size={19} /></>}</button>
+                  <button disabled={saving !== null} onClick={addRecord} className="primary-button group">{saving === "activity" ? "正在开奖..." : <><span>保存补记并开奖</span><Dices size={19} /></>}</button>
                 </div>
               </details>
             )}
@@ -1148,11 +1331,11 @@ export default function Home() {
                         </div>
                       )}
                       {item.kind === "activity" ? (
-                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 成长效率 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
+                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 成长效率 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · 随机值 {formatMinutes(Number(item.reward_rate || 0))} · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
                       ) : item.kind === "spend" ? (
                         <p className="mt-1.5 text-sm text-slate-300"><span className="font-semibold text-coral">-{formatMinutes(item.amount || 0)} 分钟</span> 娱乐时间</p>
                       ) : (
-                        <p className="mt-1.5 text-sm text-slate-300">奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)} 积分</span> · 娱乐时间 <span className="font-semibold text-aqua">+{formatMinutes(item.amount || 0)} 分钟</span></p>
+                        <p className="mt-1.5 text-sm text-slate-300">奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)} 积分</span> · 随机值 {formatMinutes(Number(item.reward_rate || 0))} · 娱乐时间 <span className="font-semibold text-aqua">+{formatMinutes(item.amount || 0)} 分钟</span></p>
                       )}
                     </div>
                     {item.kind !== "reward" && <button disabled={deletingId !== null} aria-label="删除" onClick={() => deleteItem(item)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-coral/10 hover:text-coral disabled:cursor-wait disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"><Trash2 className={deletingId === item.id ? "animate-pulse" : ""} size={16} /></button>}
@@ -1193,8 +1376,8 @@ function NumberField({ label, value, onChange, min, max }: { label: string; valu
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return <div className="min-w-0 px-2"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 truncate font-semibold tabular-nums text-slate-200">{value}</p></div>;
+function Metric({ label, value, compact = false }: { label: string; value: string; compact?: boolean }) {
+  return <div className="min-w-0 px-1.5"><p className="text-xs text-slate-500">{label}</p><p className={`mt-1 flex min-h-5 items-center justify-center font-semibold tabular-nums leading-4 text-slate-200 ${compact ? "break-all text-[11px] sm:text-sm" : "text-sm sm:text-base"}`}>{value}</p></div>;
 }
 
 function FocusScoreControl({ value, onChange }: { value: number; onChange: (value: number) => void }) {

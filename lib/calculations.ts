@@ -20,6 +20,24 @@ export const GOAL_DEFINITIONS: GoalDefinition[] = [
   { type: "rolling365", label: "近365日目标", shortLabel: "年", days: 365, targetPoints: 29200, bonusRate: 0.1 },
 ];
 
+export function normalizeRewardRange(minimum: number, maximum: number) {
+  const roundedMinimum = Math.round(Math.max(0.1, minimum) * 10) / 10;
+  const roundedMaximum = Math.round(Math.max(0.1, maximum) * 10) / 10;
+  return {
+    minimum: Math.min(roundedMinimum, roundedMaximum),
+    maximum: Math.max(roundedMinimum, roundedMaximum),
+  };
+}
+
+export function drawRewardRate(minimum: number, maximum: number, randomValue = Math.random()) {
+  const range = normalizeRewardRange(minimum, maximum);
+  const minimumTenths = Math.round(range.minimum * 10);
+  const maximumTenths = Math.round(range.maximum * 10);
+  const stepCount = maximumTenths - minimumTenths + 1;
+  const safeRandomValue = Math.min(1 - Number.EPSILON, Math.max(0, randomValue));
+  return (minimumTenths + Math.floor(safeRandomValue * stepCount)) / 10;
+}
+
 export function calculateActivityRewards(durationSeconds: number, focusScore: number, rewardRate: number) {
   const safeSeconds = Math.max(0, durationSeconds);
   const decimalHours = safeSeconds / 3600;
@@ -28,6 +46,23 @@ export function calculateActivityRewards(durationSeconds: number, focusScore: nu
     decimalHours,
     points,
     earnedMinutes: points * rewardRate,
+  };
+}
+
+export function calculateActivityRewardRange(
+  durationSeconds: number,
+  focusScore: number,
+  minimumRewardRate: number,
+  maximumRewardRate: number,
+) {
+  const range = normalizeRewardRange(minimumRewardRate, maximumRewardRate);
+  const base = calculateActivityRewards(durationSeconds, focusScore, 0);
+  return {
+    decimalHours: base.decimalHours,
+    points: base.points,
+    minimumEarnedMinutes: base.points * range.minimum,
+    maximumEarnedMinutes: base.points * range.maximum,
+    expectedEarnedMinutes: base.points * ((range.minimum + range.maximum) / 2),
   };
 }
 
@@ -65,6 +100,21 @@ export function calculateGoalBonus(targetPoints: number, bonusRate: number, ente
   return {
     bonusPoints,
     earnedMinutes: bonusPoints * entertainmentMinutesPerPoint,
+  };
+}
+
+export function calculateGoalBonusRange(
+  targetPoints: number,
+  bonusRate: number,
+  minimumRewardRate: number,
+  maximumRewardRate: number,
+) {
+  const range = normalizeRewardRange(minimumRewardRate, maximumRewardRate);
+  const bonusPoints = targetPoints * bonusRate;
+  return {
+    bonusPoints,
+    minimumEarnedMinutes: bonusPoints * range.minimum,
+    maximumEarnedMinutes: bonusPoints * range.maximum,
   };
 }
 

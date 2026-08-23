@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateActivityRewards, calculateGoalBonus, calculateRollingEntertainmentAverageHours, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateGoalBonus, calculateGoalBonusRange, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
 
 test("one hour at focus 10 and rate 4 earns 10 points and 40 minutes", () => {
   const result = calculateActivityRewards(3600, 10, 4);
@@ -14,6 +14,25 @@ test("second-level durations remain precise", () => {
   assert.equal(result.decimalHours, 0.025);
   assert.ok(Math.abs(result.points - 0.3) < 1e-12);
   assert.ok(Math.abs(result.earnedMinutes - 1.5) < 1e-12);
+});
+
+test("random reward rates include both configured boundaries in tenth-point steps", () => {
+  assert.equal(drawRewardRate(2, 6, 0), 2);
+  assert.equal(drawRewardRate(2, 6, 0.5), 4);
+  assert.equal(drawRewardRate(2, 6, 1), 6);
+});
+
+test("reversed reward boundaries are normalized", () => {
+  assert.deepEqual(normalizeRewardRange(6, 2), { minimum: 2, maximum: 6 });
+  assert.equal(drawRewardRate(6, 2, 0), 2);
+});
+
+test("activity previews expose the full possible reward range", () => {
+  const result = calculateActivityRewardRange(3600, 10, 2, 6);
+  assert.equal(result.points, 10);
+  assert.equal(result.minimumEarnedMinutes, 20);
+  assert.equal(result.maximumEarnedMinutes, 60);
+  assert.equal(result.expectedEarnedMinutes, 40);
 });
 
 test("rolling seven days includes today and the previous six calendar days", () => {
@@ -76,6 +95,13 @@ test("goal bonuses use the fixed target percentage and the user's reward rate", 
     assert.equal(bonus.bonusPoints, expected[index].points);
     assert.equal(bonus.earnedMinutes, expected[index].minutes);
   });
+});
+
+test("goal bonus previews use the configured random range", () => {
+  const bonus = calculateGoalBonusRange(80, 0.25, 2, 6);
+  assert.equal(bonus.bonusPoints, 20);
+  assert.equal(bonus.minimumEarnedMinutes, 40);
+  assert.equal(bonus.maximumEarnedMinutes, 120);
 });
 
 test("entertainment averages include today and exactly the previous calendar days", () => {

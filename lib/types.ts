@@ -24,6 +24,7 @@ export type ActivityRecord = {
    focus_score: number;
    points: number;
    earned_minutes: number;
+   entertainment_minutes_per_point?: number | null;
    duration_seconds?: number | null;
    created_at: string;
  };
@@ -54,6 +55,8 @@ export type ActivityRecord = {
  export type UserSettings = {
    user_id: string;
    entertainment_minutes_per_point: number;
+   reward_rate_min: number;
+   reward_rate_max: number;
    theme: ThemeMode;
    sound_enabled: boolean;
    updated_at: string;

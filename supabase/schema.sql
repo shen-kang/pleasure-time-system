@@ -8,6 +8,8 @@ create table if not exists public.activity_records (
   focus_score integer not null check (focus_score >= 0 and focus_score <= 20),
   points numeric(12, 4) not null,
   earned_minutes numeric(12, 4) not null,
+  entertainment_minutes_per_point numeric(8, 2) not null default 4
+    check (entertainment_minutes_per_point > 0 and entertainment_minutes_per_point <= 60),
   duration_seconds integer check (duration_seconds is null or duration_seconds > 0),
   created_at timestamptz not null default now()
 );
@@ -16,6 +18,23 @@ create table if not exists public.activity_records (
 -- Categories are user-managed now, so remove that obsolete restriction.
 alter table public.activity_records
   drop constraint if exists activity_records_category_check;
+
+alter table public.activity_records
+  add column if not exists entertainment_minutes_per_point numeric(8, 2);
+update public.activity_records
+   set entertainment_minutes_per_point = case
+     when points > 0 then round(earned_minutes / points, 2)
+     else 4
+   end
+ where entertainment_minutes_per_point is null;
+alter table public.activity_records
+  alter column entertainment_minutes_per_point set default 4,
+  alter column entertainment_minutes_per_point set not null;
+alter table public.activity_records
+  drop constraint if exists activity_records_reward_rate_check;
+alter table public.activity_records
+  add constraint activity_records_reward_rate_check
+  check (entertainment_minutes_per_point > 0 and entertainment_minutes_per_point <= 60);
 
 create table if not exists public.entertainment_spends (
   id uuid primary key,
@@ -100,10 +119,35 @@ end $$;
    user_id uuid primary key references auth.users on delete cascade default auth.uid(),
    entertainment_minutes_per_point numeric(8, 2) not null default 4
      check (entertainment_minutes_per_point > 0 and entertainment_minutes_per_point <= 60),
+   reward_rate_min numeric(8, 1) not null default 2
+     check (reward_rate_min >= 0.1 and reward_rate_min <= 60),
+   reward_rate_max numeric(8, 1) not null default 6
+     check (reward_rate_max >= 0.1 and reward_rate_max <= 60),
    theme text not null default 'dark' check (theme in ('dark', 'light')),
    sound_enabled boolean not null default true,
    updated_at timestamptz not null default now()
  );
+
+ alter table public.user_settings
+   add column if not exists reward_rate_min numeric(8, 1) not null default 2,
+   add column if not exists reward_rate_max numeric(8, 1) not null default 6;
+
+ alter table public.user_settings
+   drop constraint if exists user_settings_reward_rate_min_check;
+ alter table public.user_settings
+   add constraint user_settings_reward_rate_min_check
+   check (reward_rate_min >= 0.1 and reward_rate_min <= 60);
+ alter table public.user_settings
+   drop constraint if exists user_settings_reward_rate_max_check;
+ alter table public.user_settings
+   add constraint user_settings_reward_rate_max_check
+   check (reward_rate_max >= 0.1 and reward_rate_max <= 60);
+
+ alter table public.user_settings
+   drop constraint if exists user_settings_reward_rate_range_check;
+ alter table public.user_settings
+   add constraint user_settings_reward_rate_range_check
+   check (reward_rate_min <= reward_rate_max);
 
  create table if not exists public.goal_rewards (
    id uuid primary key default gen_random_uuid(),
@@ -236,7 +280,9 @@ declare
   v_user_id uuid := auth.uid();
   v_now timestamptz := now();
   v_today date := (v_now at time zone 'Asia/Shanghai')::date;
-  v_reward_rate numeric(8, 2);
+  v_reward_rate_min numeric(8, 1);
+  v_reward_rate_max numeric(8, 1);
+  v_reward_rate numeric(8, 1);
   v_current_points numeric(12, 4);
   v_last_awarded_at timestamptz;
   v_window_started_at timestamptz;
@@ -250,12 +296,15 @@ declare
 
    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_user_id::text, 0));
 
-   select coalesce(
-     (select settings.entertainment_minutes_per_point
-        from public.user_settings as settings
-       where settings.user_id = v_user_id),
-     4
-   ) into v_reward_rate;
+   select coalesce(settings.reward_rate_min, 2), coalesce(settings.reward_rate_max, 6)
+     into v_reward_rate_min, v_reward_rate_max
+     from public.user_settings as settings
+    where settings.user_id = v_user_id;
+
+   if not found then
+     v_reward_rate_min := 2;
+     v_reward_rate_max := 6;
+   end if;
 
    for v_goal in
      select *
@@ -302,6 +351,8 @@ declare
     end if;
 
     if v_current_points >= v_goal.target_points and v_can_claim then
+       v_reward_rate := v_reward_rate_min
+         + floor(pg_catalog.random() * (((v_reward_rate_max - v_reward_rate_min) * 10)::integer + 1))::integer / 10.0;
        return query
        insert into public.goal_rewards (
          user_id, reward_type, window_days, target_points, bonus_rate,
