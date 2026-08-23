@@ -1,13 +1,13 @@
 "use client";
 
 import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfDay, startOfYear } from "date-fns";
-import { ArrowDown, ArrowUp, BarChart3, CheckCircle2, ChevronDown, CircleStop, Dices, Flame, Gamepad2, Gift, LogOut, Moon, Play, Plus, RefreshCw, Settings, Sparkles, Sun, Trash2, TreePine, Volume2, VolumeX, Wifi, WifiOff, X } from "lucide-react";
+import { ArrowDown, ArrowUp, BarChart3, Bike, CheckCircle2, ChevronDown, CircleStop, Dices, Gamepad2, Gauge, Gift, LogOut, Moon, Play, Plus, RefreshCw, Route, Settings, Sparkles, Sun, Trash2, TreePine, Volume2, VolumeX, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { supabase, hasSupabaseConfig } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
-import { calculateActivityRewardRange, calculateActivityRewards, calculateGoalBonusRange, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
 
 const DAILY_TARGET = 80;
 const ROLLING_WEEK_DAYS = 7;
@@ -16,6 +16,7 @@ const ROLLING_WEEK_TARGET = DAILY_TARGET * ROLLING_WEEK_DAYS;
 const ROLLING_MONTH_TARGET = DAILY_TARGET * ROLLING_MONTH_DAYS;
 const DEFAULT_REWARD_RATE_MIN = 2;
 const DEFAULT_REWARD_RATE_MAX = 6;
+const DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT = 30;
 const DAILY_POINT_TICK_STEP = 10;
 const HOUR_TICK_STEP = 2;
 const recordStoragePrefix = "pleasure-records-";
@@ -49,7 +50,19 @@ function formatRewardHours(minutes: number) { return Number((minutes / 60).toFix
 function formatRewardRange(minimum: number, maximum: number) {
   const lower = Math.min(minimum, maximum);
   const upper = Math.max(minimum, maximum);
-  return lower === upper ? formatMinutes(lower) : `${formatMinutes(lower)}–${formatMinutes(upper)}`;
+  return lower === upper ? formatMinutes(lower) : `${formatMinutes(lower)}～${formatMinutes(upper)}`;
+}
+function actualSpendMinutes(spend: EntertainmentSpend) {
+  if (spend.actual_minutes !== null && spend.actual_minutes !== undefined) return Number(spend.actual_minutes);
+  if (spend.duration_seconds) return Number(spend.duration_seconds) / 60;
+  return Number(spend.minutes);
+}
+function formatSignedPercent(value: number) {
+  const rounded = Number(value.toFixed(1));
+  return `${rounded > 0 ? "+" : ""}${formatMinutes(rounded)}%`;
+}
+function formatLuckIndex(rewardRate: number, minimumRewardRate: number, maximumRewardRate: number) {
+  return `${formatMinutes(calculateLuckIndex(rewardRate, minimumRewardRate, maximumRewardRate))}%`;
 }
 function secureRandomValue() {
   if (typeof crypto === "undefined" || !crypto.getRandomValues) return Math.random();
@@ -164,6 +177,9 @@ type HistoryItem = {
   points?: number;
   earned_minutes?: number;
   amount?: number;
+  actual_minutes?: number | null;
+  enjoyment_score?: number | null;
+  adjustment_percent?: number | null;
   duration_seconds?: number | null;
   reward_type?: GoalRewardType;
   bonus_points?: number;
@@ -211,6 +227,7 @@ export default function Home() {
   const [minutes, setMinutes] = useState("0");
   const [focusScore, setFocusScore] = useState(10);
   const [spendMinutes, setSpendMinutes] = useState("");
+  const [entertainmentScore, setEntertainmentScore] = useState(5);
   const [period, setPeriod] = useState<Period>("week");
   const [syncState, setSyncState] = useState<"cloud" | "local">("local");
   const [showCatModal, setShowCatModal] = useState(false);
@@ -231,7 +248,10 @@ export default function Home() {
   const [rewardRateMax, setRewardRateMax] = useState(DEFAULT_REWARD_RATE_MAX);
   const [rewardRateMinInput, setRewardRateMinInput] = useState(String(DEFAULT_REWARD_RATE_MIN));
   const [rewardRateMaxInput, setRewardRateMaxInput] = useState(String(DEFAULT_REWARD_RATE_MAX));
+  const [entertainmentAdjustmentPercent, setEntertainmentAdjustmentPercent] = useState(DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT);
+  const [entertainmentAdjustmentInput, setEntertainmentAdjustmentInput] = useState(String(DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT));
   const [settingsSchemaReady, setSettingsSchemaReady] = useState(true);
+  const [entertainmentRatingSchemaReady, setEntertainmentRatingSchemaReady] = useState(true);
   const [goalSchemaReady, setGoalSchemaReady] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settlementReveal, setSettlementReveal] = useState<SettlementReveal | null>(null);
@@ -307,12 +327,13 @@ export default function Home() {
    const uid = userId;
 
    const load = async () => {
-     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { data: settingsData, error: settingsError }, { data: goalData, error: goalError }] = await Promise.all([
+     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { data: settingsData, error: settingsError }, { data: adjustmentData, error: adjustmentError }, { data: goalData, error: goalError }] = await Promise.all([
        recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("active_timers").select("*").eq("user_id", uid).eq("is_running", true).maybeSingle(),
        recClient.from("categories").select("*").eq("user_id", uid).is("archived_at", null).order("created_at"),
        recClient.from("user_settings").select("user_id, entertainment_minutes_per_point, reward_rate_min, reward_rate_max, theme, sound_enabled, updated_at").eq("user_id", uid).maybeSingle(),
+       recClient.from("user_settings").select("entertainment_adjustment_percent").eq("user_id", uid).maybeSingle(),
        recClient.from("goal_rewards").select("*").eq("user_id", uid).order("awarded_at", { ascending: false }),
      ]);
       if (rd) { setRecords(rd as ActivityRecord[]); writeLocal(rk, rd); }
@@ -339,16 +360,29 @@ export default function Home() {
           setTheme(settings.theme); setSoundEnabled(settings.sound_enabled);
           writeLocal(soundStorageKey, settings.sound_enabled);
         } else {
-          await recClient.from("user_settings").insert({
+          const initialSettings = {
             user_id: uid,
             entertainment_minutes_per_point: (DEFAULT_REWARD_RATE_MIN + DEFAULT_REWARD_RATE_MAX) / 2,
             reward_rate_min: DEFAULT_REWARD_RATE_MIN,
             reward_rate_max: DEFAULT_REWARD_RATE_MAX,
             theme: "dark", sound_enabled: true,
+          };
+          if (adjustmentError) await recClient.from("user_settings").insert(initialSettings);
+          else await recClient.from("user_settings").insert({
+            ...initialSettings,
+            entertainment_adjustment_percent: DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT,
           });
         }
       } else {
         setSettingsSchemaReady(false);
+      }
+      if (!adjustmentError) {
+        const adjustment = Number(adjustmentData?.entertainment_adjustment_percent ?? DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT);
+        setEntertainmentAdjustmentPercent(adjustment);
+        setEntertainmentAdjustmentInput(String(adjustment));
+        setEntertainmentRatingSchemaReady(true);
+      } else {
+        setEntertainmentRatingSchemaReady(false);
       }
     };
     load();
@@ -409,6 +443,15 @@ export default function Home() {
     };
   }, [focusScore, liveElapsedSeconds, rewardRateMax, rewardRateMin]);
 
+  const entertainmentTimerPreview = useMemo(
+    () => calculateEntertainmentCharge(liveElapsedSeconds / 60, entertainmentScore, entertainmentAdjustmentPercent),
+    [entertainmentAdjustmentPercent, entertainmentScore, liveElapsedSeconds],
+  );
+  const manualEntertainmentPreview = useMemo(
+    () => calculateEntertainmentCharge(Number(spendMinutes) || 0, entertainmentScore, entertainmentAdjustmentPercent),
+    [entertainmentAdjustmentPercent, entertainmentScore, spendMinutes],
+  );
+
   const rolling7Points = useMemo(() => {
     return sumRollingPoints(records, ROLLING_WEEK_DAYS);
   }, [records]);
@@ -452,11 +495,12 @@ export default function Home() {
     // Today's entertainment (spend minutes converted to hours)
     const todayMins = spends
       .filter(s => isSameDay(parseISO(s.created_at), now))
-      .reduce((s, i) => s + i.minutes, 0);
+      .reduce((s, i) => s + actualSpendMinutes(i), 0);
     const todayHours = Number((todayMins / 60).toFixed(1));
 
-    const weekAvgHours = Number(calculateRollingEntertainmentAverageHours(spends, 7, now).toFixed(2));
-    const monthAvgHours = Number(calculateRollingEntertainmentAverageHours(spends, 30, now).toFixed(2));
+    const actualSpends = spends.map(spend => ({ created_at: spend.created_at, minutes: actualSpendMinutes(spend) }));
+    const weekAvgHours = Number(calculateRollingEntertainmentAverageHours(actualSpends, 7, now).toFixed(2));
+    const monthAvgHours = Number(calculateRollingEntertainmentAverageHours(actualSpends, 30, now).toFixed(2));
 
     return { todayHours, weekAvgHours, monthAvgHours };
   }, [spends]);
@@ -470,16 +514,17 @@ export default function Home() {
       const pts = records.filter(r => { const c = parseISO(r.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(r => period === "year" ? parseISO(r.created_at).getMonth() === i : isSameDay(parseISO(r.created_at), date))
         .reduce((s, r) => s + r.points, 0);
-      const entMins = spends.filter(s => { const c = parseISO(s.created_at); return !isAfter(start, c) && !isAfter(c, next); })
+      const periodSpends = spends.filter(s => { const c = parseISO(s.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(s => period === "year" ? parseISO(s.created_at).getMonth() === i : isSameDay(parseISO(s.created_at), date))
-        .reduce((s, r) => s + r.minutes, 0);
+      const entMins = periodSpends.reduce((s, spend) => s + actualSpendMinutes(spend), 0);
+      const chargedMins = periodSpends.reduce((s, spend) => s + Number(spend.minutes), 0);
       const earnedMins = records.filter(r => { const c = parseISO(r.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(r => period === "year" ? parseISO(r.created_at).getMonth() === i : isSameDay(parseISO(r.created_at), date))
         .reduce((s, r) => s + r.earned_minutes, 0);
       const rewardMins = goalRewards.filter(reward => { const c = parseISO(reward.awarded_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(reward => period === "year" ? parseISO(reward.awarded_at).getMonth() === i : isSameDay(parseISO(reward.awarded_at), date))
         .reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
-      return { label: chartLabel(date, period), 积分: Number(pts.toFixed(1)), 娱乐: Number((entMins / 60).toFixed(2)), 储藏: Number(((earnedMins + rewardMins - entMins) / 60).toFixed(2)) };
+      return { label: chartLabel(date, period), 积分: Number(pts.toFixed(1)), 游玩: Number((entMins / 60).toFixed(2)), 储藏: Number(((earnedMins + rewardMins - chargedMins) / 60).toFixed(2)) };
     });
   }, [goalRewards, period, records, spends]);
 
@@ -488,7 +533,7 @@ export default function Home() {
 
     const pointMaximum = Math.max(100, ...trendData.map(item => item.积分));
     const pointDomainMaximum = Math.ceil(pointMaximum / DAILY_POINT_TICK_STEP) * DAILY_POINT_TICK_STEP;
-    const hourValues = trendData.flatMap(item => [item.娱乐, item.储藏]);
+    const hourValues = trendData.flatMap(item => [item.游玩, item.储藏]);
     const hourDomainMinimum = Math.floor(Math.min(0, ...hourValues) / HOUR_TICK_STEP) * HOUR_TICK_STEP;
     let hourDomainMaximum = Math.ceil(Math.max(0, ...hourValues) / HOUR_TICK_STEP) * HOUR_TICK_STEP;
     if (hourDomainMaximum === hourDomainMinimum) hourDomainMaximum += HOUR_TICK_STEP;
@@ -523,7 +568,9 @@ export default function Home() {
         ?? (Number(r.points) > 0 ? Number(r.earned_minutes) / Number(r.points) : null),
     }));
     const sps: HistoryItem[] = spends.map(s => ({
-      id: s.id + "-spend", kind: "spend" as const, created_at: s.created_at, amount: s.minutes, duration_seconds: s.duration_seconds,
+      id: s.id + "-spend", kind: "spend" as const, created_at: s.created_at,
+      amount: s.minutes, actual_minutes: actualSpendMinutes(s), duration_seconds: s.duration_seconds,
+      enjoyment_score: s.enjoyment_score, adjustment_percent: s.adjustment_percent,
     }));
     const rewards: HistoryItem[] = goalRewards.map(reward => ({
       id: reward.id + "-reward", kind: "reward" as const, created_at: reward.awarded_at,
@@ -543,13 +590,13 @@ export default function Home() {
   async function startTimer(kind: TimerKind, category: string | null = null) {
     if (timerAction || saving) return;
     if (activeTimer) {
-      showToast(activeTimer.kind === "activity" ? `${activeTimer.category}正在计时` : "娱乐正在计时", "error");
+      showToast(activeTimer.kind === "activity" ? `${activeTimer.category}正在计时` : "游玩正在计时", "error");
       return;
     }
     if (!supabase || !userId) { showToast("云端连接不可用，无法开始计时", "error"); return; }
     if (!timerSchemaReady) { showToast("请先完成计时功能的数据库升级", "error"); return; }
     if (kind === "activity" && !category) { showToast("请先选择活动", "error"); return; }
-    if (kind === "entertainment" && totals.balance <= 0) { showToast("当前没有可用娱乐时间", "error"); return; }
+    if (kind === "entertainment" && totals.balance <= 0) { showToast("当前没有可用游玩时间", "error"); return; }
 
     const now = new Date().toISOString();
     const item: ActiveTimer = {
@@ -573,8 +620,9 @@ export default function Home() {
         return;
       }
       setActiveTimer(data as ActiveTimer);
+      if (kind === "entertainment") setEntertainmentScore(5);
       setTimerNow(Date.now());
-      showToast(kind === "activity" ? `${category}开始计时` : "娱乐计时已开始");
+      showToast(kind === "activity" ? `${category}开始计时` : "游玩已开始");
     } catch {
       showToast("网络连接失败，计时尚未开始", "error");
     } finally {
@@ -600,6 +648,18 @@ export default function Home() {
     return existing.error
       ? { record: null, error: existing.error }
       : { record: existing.data as ActivityRecord, error: null };
+  }
+
+  async function insertOrLoadSpend(item: EntertainmentSpend) {
+    if (!supabase || !userId) return { spend: item, error: null as { code?: string; message: string } | null };
+    const inserted = await supabase.from("entertainment_spends").insert({ ...item, user_id: userId }).select("*").single();
+    if (!inserted.error) return { spend: inserted.data as EntertainmentSpend, error: null };
+    if (inserted.error.code !== "23505") return { spend: null, error: inserted.error };
+
+    const existing = await supabase.from("entertainment_spends").select("*").eq("id", item.id).eq("user_id", userId).single();
+    return existing.error
+      ? { spend: null, error: existing.error }
+      : { spend: existing.data as EntertainmentSpend, error: null };
   }
 
   function presentSettlement(activity: ActivityRecord, claimedRewards: GoalReward[]) {
@@ -656,38 +716,46 @@ export default function Home() {
 
   async function finishEntertainmentTimer() {
     if (!activeTimer || activeTimer.kind !== "entertainment" || timerAction || !supabase || !userId) return;
+    if (!entertainmentRatingSchemaReady) { showToast("请先完成游玩体验数据库升级", "error"); return; }
     unlockAudio(soundEnabled);
     const endedAt = new Date().toISOString();
     const seconds = Math.max(1, elapsedSeconds(activeTimer.started_at, parseISO(endedAt).getTime()));
-    if (seconds > 86400) { showToast("单次娱乐计时最多24小时", "error"); return; }
-    const amount = Number((seconds / 60).toFixed(4));
+    if (seconds > 86400) { showToast("单次游玩最多24小时", "error"); return; }
+    const actualMinutes = seconds / 60;
+    const charge = calculateEntertainmentCharge(actualMinutes, entertainmentScore, entertainmentAdjustmentPercent);
+    const amount = Number(charge.chargedMinutes.toFixed(4));
     const item: EntertainmentSpend = {
       id: activeTimer.id, user_id: userId, profile_id: userId,
-      minutes: amount, duration_seconds: seconds, created_at: endedAt,
+      minutes: amount,
+      actual_minutes: Number(actualMinutes.toFixed(4)),
+      enjoyment_score: entertainmentScore,
+      adjustment_percent: Number(charge.adjustmentPercent.toFixed(2)),
+      duration_seconds: seconds, created_at: endedAt,
     };
     setTimerAction("finishing");
     try {
-      const { error } = await supabase.from("entertainment_spends").insert(item);
-      if (error && error.code !== "23505") { showToast(`保存失败：${error.message}`, "error"); return; }
+      const saved = await insertOrLoadSpend(item);
+      if (saved.error || !saved.spend) { showToast(`保存失败：${saved.error?.message || "未返回游玩记录"}`, "error"); return; }
       const cleared = await clearTimer(activeTimer.id);
       if (!cleared) return;
-      if (!error) setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
+      setSpends(current => [saved.spend!, ...current.filter(spend => spend.id !== saved.spend!.id)]);
       playCue("entertainment", soundEnabled);
-      showToast(`本次娱乐 ${formatMinutes(amount)} 分钟`);
+      setEntertainmentScore(5);
+      showToast(`实际 ${formatMinutes(actualMinutes)} 分钟，扣除 ${formatMinutes(amount)} 分钟`);
     } catch {
-      showToast("网络连接失败，娱乐时间尚未结算", "error");
+      showToast("网络连接失败，游玩时间尚未结算", "error");
     } finally {
       setTimerAction(null);
     }
   }
 
-  async function persistSettings(nextMinimum: number, nextMaximum: number, nextTheme: ThemeMode, nextSoundEnabled: boolean) {
+  async function persistSettings(nextMinimum: number, nextMaximum: number, nextTheme: ThemeMode, nextSoundEnabled: boolean, nextEntertainmentAdjustmentPercent: number) {
     if (!supabase || !userId || !settingsSchemaReady) {
       if (!settingsSchemaReady) showToast("请先完成个人设置的数据库升级", "error");
       return false;
     }
     setSavingSettings(true);
-    const { error } = await supabase.from("user_settings").upsert({
+    const settingsPayload = {
       user_id: userId,
       entertainment_minutes_per_point: Number(((nextMinimum + nextMaximum) / 2).toFixed(2)),
       reward_rate_min: nextMinimum,
@@ -695,7 +763,13 @@ export default function Home() {
       theme: nextTheme,
       sound_enabled: nextSoundEnabled,
       updated_at: new Date().toISOString(),
-    });
+    };
+    const { error } = entertainmentRatingSchemaReady
+      ? await supabase.from("user_settings").upsert({
+          ...settingsPayload,
+          entertainment_adjustment_percent: nextEntertainmentAdjustmentPercent,
+        })
+      : await supabase.from("user_settings").upsert(settingsPayload);
     setSavingSettings(false);
     if (error) { showToast(`设置保存失败：${error.message}`, "error"); return false; }
     return true;
@@ -706,13 +780,13 @@ export default function Home() {
     if (next) playCue("activity", true);
     setSoundEnabled(next);
     writeLocal(soundStorageKey, next);
-    void persistSettings(rewardRateMin, rewardRateMax, theme, next);
+    void persistSettings(rewardRateMin, rewardRateMax, theme, next, entertainmentAdjustmentPercent);
   }
 
   function handleThemeToggle() {
     const next: ThemeMode = theme === "dark" ? "light" : "dark";
     setTheme(next);
-    void persistSettings(rewardRateMin, rewardRateMax, next, soundEnabled);
+    void persistSettings(rewardRateMin, rewardRateMax, next, soundEnabled, entertainmentAdjustmentPercent);
   }
 
   async function saveRewardRange() {
@@ -728,11 +802,26 @@ export default function Home() {
     }
     const roundedMinimum = Number(nextMinimum.toFixed(1));
     const roundedMaximum = Number(nextMaximum.toFixed(1));
-    const saved = await persistSettings(roundedMinimum, roundedMaximum, theme, soundEnabled);
+    const saved = await persistSettings(roundedMinimum, roundedMaximum, theme, soundEnabled, entertainmentAdjustmentPercent);
     if (!saved) return;
     setRewardRateMin(roundedMinimum); setRewardRateMax(roundedMaximum);
     setRewardRateMinInput(String(roundedMinimum)); setRewardRateMaxInput(String(roundedMaximum));
     showToast(`随机范围已改为 ${roundedMinimum}～${roundedMaximum}`);
+  }
+
+  async function saveEntertainmentAdjustment() {
+    if (!entertainmentRatingSchemaReady) { showToast("请先完成游玩体验数据库升级", "error"); return; }
+    const nextAdjustment = Number(entertainmentAdjustmentInput);
+    if (!Number.isFinite(nextAdjustment) || nextAdjustment < 0 || nextAdjustment > 100) {
+      showToast("游玩奖惩比例需在0%到100%之间", "error");
+      return;
+    }
+    const roundedAdjustment = Number(nextAdjustment.toFixed(1));
+    const saved = await persistSettings(rewardRateMin, rewardRateMax, theme, soundEnabled, roundedAdjustment);
+    if (!saved) return;
+    setEntertainmentAdjustmentPercent(roundedAdjustment);
+    setEntertainmentAdjustmentInput(String(roundedAdjustment));
+    showToast(`游玩奖惩上限已改为 ${formatMinutes(roundedAdjustment)}%`);
   }
 
   async function addRecord() {
@@ -774,12 +863,19 @@ export default function Home() {
 
   async function addSpend() {
     if (saving) return;
+    if (!entertainmentRatingSchemaReady) { showToast("请先完成游玩体验数据库升级", "error"); return; }
     unlockAudio(soundEnabled);
-    const rawAmount = Math.floor(Number(spendMinutes));
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) { showToast("请输入正确的分钟数", "error"); return; }
-    const amount = clampNumber(rawAmount, 1, 1440);
-    if (amount > totals.balance) { showToast(`当前只有 ${formatMinutes(totals.balance)} 分钟可用`, "error"); return; }
-    const item: EntertainmentSpend = { id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "", minutes: amount, created_at: new Date().toISOString() };
+    const rawActualMinutes = Math.floor(Number(spendMinutes));
+    if (!Number.isFinite(rawActualMinutes) || rawActualMinutes <= 0) { showToast("请输入正确的分钟数", "error"); return; }
+    const actualMinutes = clampNumber(rawActualMinutes, 1, 1440);
+    const charge = calculateEntertainmentCharge(actualMinutes, entertainmentScore, entertainmentAdjustmentPercent);
+    const amount = Number(charge.chargedMinutes.toFixed(4));
+    if (amount > totals.balance) { showToast(`折算后需扣 ${formatMinutes(amount)} 分钟，当前只有 ${formatMinutes(totals.balance)} 分钟可用`, "error"); return; }
+    const item: EntertainmentSpend = {
+      id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "",
+      minutes: amount, actual_minutes: actualMinutes, enjoyment_score: entertainmentScore,
+      adjustment_percent: Number(charge.adjustmentPercent.toFixed(2)), created_at: new Date().toISOString(),
+    };
     setSaving("spend");
     try {
       if (supabase && userId) {
@@ -789,9 +885,10 @@ export default function Home() {
       setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
       playCue("entertainment", soundEnabled);
       setSpendMinutes("");
-      showToast("消耗 " + amount + " 分钟娱乐时间");
+      setEntertainmentScore(5);
+      showToast(`实际 ${formatMinutes(actualMinutes)} 分钟，扣除 ${formatMinutes(amount)} 分钟`);
     } catch {
-      showToast("网络连接失败，本次消耗尚未保存", "error");
+      showToast("网络连接失败，本次游玩尚未保存", "error");
     } finally {
       setSaving(null);
     }
@@ -807,7 +904,7 @@ export default function Home() {
           if (error || !data) { showToast(error ? `删除失败：${error.message}` : "云端未删除这条活动记录", "error"); return; }
         }
         setRecords(current => current.filter(record => record.id !== item.id));
-        showToast(`已删除活动，可用娱乐时间 -${formatMinutes(item.earned_minutes || 0)} 分钟`);
+        showToast(`已删除活动，可用游玩时间 -${formatMinutes(item.earned_minutes || 0)} 分钟`);
       } else if (item.kind === "spend") {
         const spendId = item.id.replace("-spend", "");
         if (supabase && userId) {
@@ -815,7 +912,7 @@ export default function Home() {
           if (error || !data) { showToast(error ? `删除失败：${error.message}` : "请先执行数据库升级脚本", "error"); return; }
         }
         setSpends(current => current.filter(spend => spend.id !== spendId));
-        showToast(`已删除消耗，可用娱乐时间 +${formatMinutes(item.amount || 0)} 分钟`);
+        showToast(`已删除游玩记录，可用游玩时间 +${formatMinutes(item.amount || 0)} 分钟`);
       }
     } catch {
       showToast("网络连接失败，这条记录尚未删除", "error");
@@ -862,6 +959,7 @@ export default function Home() {
 
   const colorByCat = (name: string) => categories.find(c => c.name === name)?.color || fallbackCategoryColor(name);
   const revealedRewardRate = Number(settlementReveal?.activity.entertainment_minutes_per_point || 0);
+  const revealedLuckIndex = formatLuckIndex(revealedRewardRate, settlementReveal?.rangeMinimum || DEFAULT_REWARD_RATE_MIN, settlementReveal?.rangeMaximum || DEFAULT_REWARD_RATE_MAX);
   const revealedTier = rewardTier(revealedRewardRate, settlementReveal?.rangeMinimum || 0, settlementReveal?.rangeMaximum || 0);
   const revealedBonusMinutes = settlementReveal?.goalRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0) || 0;
   const revealedTotalMinutes = Number(settlementReveal?.activity.earned_minutes || 0) + revealedBonusMinutes;
@@ -894,8 +992,8 @@ export default function Home() {
                   </div>
                   <div className="mx-auto mt-5 inline-flex items-center gap-2 rounded-lg border border-aqua/25 bg-aqua/10 px-3 py-2">
                     <Dices size={17} className="text-aqua" />
-                    <span className="text-xs text-slate-400">本次随机值</span>
-                    <span className="font-bold tabular-nums text-slate-100">{revealedRewardRate.toFixed(1)} 分钟/积分</span>
+                    <span className="text-xs text-slate-400">本次幸运指数</span>
+                    <span className="font-bold tabular-nums text-slate-100">{revealedLuckIndex}</span>
                   </div>
                 </div>
 
@@ -915,7 +1013,7 @@ export default function Home() {
                       {settlementReveal.goalRewards.map(reward => (
                         <div key={reward.id} className="flex items-center justify-between gap-3 text-xs text-slate-500">
                           <span>{goalRewardLabel(reward.reward_type)}</span>
-                          <span className="tabular-nums">随机值 {Number(reward.entertainment_minutes_per_point).toFixed(1)} · +{formatMinutes(Number(reward.earned_minutes))} 分钟</span>
+                          <span className="tabular-nums">幸运指数 {formatLuckIndex(Number(reward.entertainment_minutes_per_point), settlementReveal.rangeMinimum, settlementReveal.rangeMaximum)} · +{formatMinutes(Number(reward.earned_minutes))} 分钟</span>
                         </div>
                       ))}
                     </div>
@@ -1029,6 +1127,27 @@ export default function Home() {
             </section>
 
             <section className="mt-5 border-t border-line pt-4">
+              <div className="flex items-center gap-2">
+                <Gauge size={17} className="text-coral" />
+                <p className="text-sm font-semibold text-slate-300">游玩体验奖惩</p>
+              </div>
+              {!entertainmentRatingSchemaReady && <p className="mt-3 rounded-lg border border-coral/30 bg-coral/10 px-3 py-2 text-xs leading-5 text-coral">游玩体验数据库尚未升级，升级前不会产生新的游玩结算。</p>}
+              <label className="mt-3 block">
+                <span className="mb-1.5 block text-xs text-slate-500">最大奖惩比例</span>
+                <div className="relative">
+                  <input aria-label="游玩最大奖惩比例" type="number" inputMode="decimal" min="0" max="100" step="1" value={entertainmentAdjustmentInput} onChange={event => setEntertainmentAdjustmentInput(event.target.value)} className="h-12 w-full rounded-lg border border-line bg-canvas px-3 pr-10 text-lg font-semibold tabular-nums text-slate-100 outline-none focus:border-coral/70" />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">%</span>
+                </div>
+              </label>
+              <div className="mt-3 grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-elevated px-2 py-3 text-center">
+                <Metric compact label="0 分" value={`+${formatMinutes(Number(entertainmentAdjustmentInput) || 0)}%`} />
+                <Metric compact label="5 分" value="原时长" />
+                <Metric compact label="10 分" value={`-${formatMinutes(Number(entertainmentAdjustmentInput) || 0)}%`} />
+              </div>
+              <button disabled={savingSettings || !settingsSchemaReady || !entertainmentRatingSchemaReady} onClick={saveEntertainmentAdjustment} className="mt-3 h-12 w-full rounded-lg border border-coral/30 bg-coral/15 text-sm font-bold text-coral transition hover:bg-coral hover:text-white disabled:opacity-50">{savingSettings ? "正在保存" : "保存奖惩比例"}</button>
+            </section>
+
+            <section className="mt-5 border-t border-line pt-4">
               <p className="mb-3 text-sm font-semibold text-slate-300">我的项目</p>
             <div className="mb-4 flex max-h-48 flex-col gap-2 overflow-y-auto">
               {categories.map(c => (
@@ -1070,7 +1189,7 @@ export default function Home() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-sm text-white/65">
                   <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  <p>当前可用娱乐时间</p>
+                <p>当前可用游玩时间</p>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1 whitespace-nowrap">
                   <span className="min-w-0 text-3xl font-semibold tabular-nums tracking-normal sm:text-5xl">{formatMinutes(totals.balance)}</span>
@@ -1078,7 +1197,7 @@ export default function Home() {
                 </div>
               </div>
               <div className="shrink-0 border-l border-white/10 pl-4 text-right">
-                <p className="text-xs text-white/50">今日已娱乐</p>
+                <p className="text-xs text-white/50">今日已游玩</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums">{todayEntertainment.todayHours}<span className="ml-1 text-xs font-normal text-white/45">小时</span></p>
                 <p className="mt-1 whitespace-nowrap text-[10px] text-white/35 sm:text-xs">7日均 {todayEntertainment.weekAvgHours}h · 30日均 {todayEntertainment.monthAvgHours}h</p>
               </div>
@@ -1105,7 +1224,7 @@ export default function Home() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <p className="font-semibold text-slate-100">{goal.label}</p>
-                            <span className="text-xs font-semibold text-slate-500">奖励 {Math.round(goal.bonusRate * 100)}% · 随机兑换</span>
+                            <span className="text-xs font-semibold text-slate-500">奖励 {Math.round(goal.bonusRate * 100)}%</span>
                           </div>
                           <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} {goal.type === "daily" ? "今日积分" : "本轮积分"}</p>
                         </div>
@@ -1162,7 +1281,7 @@ export default function Home() {
                   <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
                 </div>
                 <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                  <Dices size={19} />{timerAction === "finishing" ? "正在开奖..." : "确认评分并开奖"}
+                  <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
                 </button>
               </div>
             ) : (
@@ -1212,34 +1331,46 @@ export default function Home() {
             )}
           </Panel>
 
-          <Panel title="消耗娱乐时间" icon={<Flame size={20} />}>
+          <Panel title="游玩时间" icon={<Bike size={20} />}>
             {activeTimer?.kind === "entertainment" ? (
               <div className="timer-running flex flex-col gap-4 rounded-lg border border-coral/35 bg-coral/[0.07] p-5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2 text-coral"><span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" /><p className="text-sm font-semibold">娱乐计时</p></div>
+                    <div className="flex items-center gap-2 text-coral"><span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" /><p className="text-sm font-semibold">游玩计时</p></div>
                     <p className="mt-2 text-xs text-slate-500">{format(parseISO(activeTimer.started_at), "HH:mm:ss")} 开始</p>
                   </div>
                   <div className="text-right">
                     <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
-                    <p className={`mt-1 text-xs tabular-nums ${totals.balance - liveElapsedSeconds / 60 < 0 ? "text-coral" : "text-slate-500"}`}>预计剩余 {formatMinutes(totals.balance - liveElapsedSeconds / 60)} 分钟</p>
+                    <p className={`mt-1 text-xs tabular-nums ${totals.balance - entertainmentTimerPreview.chargedMinutes < 0 ? "text-coral" : "text-slate-500"}`}>预计剩余 {formatMinutes(totals.balance - entertainmentTimerPreview.chargedMinutes)} 分钟</p>
                   </div>
                 </div>
-                <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={19} />{timerAction === "finishing" ? "正在结算..." : "结束娱乐"}</button>
+                <EntertainmentScoreControl value={entertainmentScore} onChange={setEntertainmentScore} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
+                <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                  <Metric label="真实分钟" value={formatMinutes(entertainmentTimerPreview.actualMinutes)} />
+                  <Metric label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
+                  <Metric label="扣除分钟" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
+                </div>
+                <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={19} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
               </div>
             ) : (
-              <button disabled={activeTimer !== null || timerAction !== null} onClick={() => startTimer("entertainment")} className="flex h-16 w-full items-center justify-center gap-3 rounded-lg border border-coral/35 bg-coral/10 text-base font-bold text-coral transition hover:bg-coral hover:text-white active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"><Play size={20} fill="currentColor" />开始娱乐计时</button>
+              <button disabled={activeTimer !== null || timerAction !== null} onClick={() => startTimer("entertainment")} className="flex h-16 w-full items-center justify-center gap-3 rounded-lg border border-coral/35 bg-coral/10 text-base font-bold text-coral transition hover:bg-coral hover:text-white active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"><Play size={20} fill="currentColor" />游玩</button>
             )}
 
             {!activeTimer && (
               <details className="group/spend border-t border-line/70 pt-1">
-                <summary className="flex h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-400 transition hover:text-slate-100"><span>补记娱乐时间</span><ChevronDown className="transition-transform group-open/spend:rotate-180" size={17} /></summary>
-                <div className="flex gap-3 pt-3">
-                  <div className="relative min-w-0 flex-1">
+                <summary className="flex h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-400 transition hover:text-slate-100"><span>补记游玩时间</span><ChevronDown className="transition-transform group-open/spend:rotate-180" size={17} /></summary>
+                <div className="flex flex-col gap-4 pt-3">
+                  <div className="relative min-w-0">
                     <input className="h-14 w-full rounded-lg border border-line bg-canvas px-4 pr-14 text-lg text-slate-100 outline-none placeholder:text-slate-600 focus:border-coral/70" inputMode="numeric" placeholder="分钟数" value={spendMinutes} onChange={e => setSpendMinutes(e.target.value)} />
                     <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">分钟</span>
                   </div>
-                  <button disabled={saving !== null} onClick={addSpend} className="h-14 min-w-20 shrink-0 rounded-lg border border-coral/30 bg-coral/15 px-5 font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "保存"}</button>
+                  <EntertainmentScoreControl value={entertainmentScore} onChange={setEntertainmentScore} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
+                  <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                    <Metric label="真实分钟" value={formatMinutes(manualEntertainmentPreview.actualMinutes)} />
+                    <Metric label="奖惩" value={formatSignedPercent(manualEntertainmentPreview.adjustmentPercent)} />
+                    <Metric label="扣除分钟" value={formatMinutes(manualEntertainmentPreview.chargedMinutes)} />
+                  </div>
+                  <button disabled={saving !== null} onClick={addSpend} className="h-14 w-full rounded-lg border border-coral/30 bg-coral/15 px-5 font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "确认体验并保存"}</button>
                 </div>
               </details>
             )}
@@ -1256,7 +1387,7 @@ export default function Home() {
                 <button key={p} onClick={() => setPeriod(p)} className={`h-11 rounded-md font-semibold transition ${period === p ? "bg-aqua text-ink shadow-sm" : "text-slate-400 hover:text-slate-100"}`}>{p === "week" ? "近7日" : p === "month" ? "近30日" : "年"}</button>
               ))}
             </div>
-            <ChartHeading title="积分与娱乐趋势" meta={period === "week" ? "近7日" : period === "month" ? "近30日" : "本年"} />
+            <ChartHeading title="积分与游玩趋势" meta={period === "week" ? "近7日" : period === "month" ? "近30日" : "本年"} />
             <div className="h-60 w-full rounded-lg border border-line/60 bg-canvas/25 px-1 pt-2">
               <ResponsiveContainer>
                 <ComposedChart data={trendData} barCategoryGap={period === "month" ? "18%" : "24%"} margin={{ top: 12, right: 4, left: -24, bottom: 0 }}>
@@ -1268,7 +1399,7 @@ export default function Home() {
                   <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
                   {period !== "year" && <ReferenceLine yAxisId="left" y={DAILY_TARGET} stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="6 4" label={{ value: "目标线", position: "insideTopRight", fill: "#F59E0B", fontSize: 11 }} />}
                   <Bar yAxisId="left" dataKey="积分" fill="#20B8AE" name="积分" barSize={period === "month" ? 5 : 12} radius={[4, 4, 0, 0]} fillOpacity={highlightedLine === null || highlightedLine === "积分" ? 1 : 0.15} />
-                  <Line yAxisId="right" type="monotone" dataKey="娱乐" stroke="#FF745F" strokeWidth={2} dot={false} name="娱乐(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "娱乐(小时)" ? 1 : 0.15} />
+                  <Line yAxisId="right" type="monotone" dataKey="游玩" stroke="#FF745F" strokeWidth={2} dot={false} name="游玩(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "游玩(小时)" ? 1 : 0.15} />
                   <Line yAxisId="right" type="monotone" dataKey="储藏" stroke="#16A34A" strokeWidth={2} dot={false} name="储藏(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "储藏(小时)" ? 1 : 0.15} />
                 </ComposedChart>
               </ResponsiveContainer>
@@ -1302,7 +1433,7 @@ export default function Home() {
           </Panel>
 
           {/* ===== Unified Timeline ===== */}
-          <Panel title="时间线" icon={syncState === "cloud" && hasSupabaseConfig ? <Wifi size={20} /> : <WifiOff size={20} />}>
+          <Panel title="时间线" icon={<Route size={20} />}>
             <div className="flex flex-col">
               {history.length === 0 ? (
                 <div className="rounded-lg bg-elevated p-6 text-center text-slate-400">还没有记录，开始你的第一次活动吧。</div>
@@ -1320,7 +1451,7 @@ export default function Home() {
                       ) : item.kind === "spend" ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-coral/20 bg-coral/10 text-coral"><ArrowDown size={14} /></span>
-                          <p className="font-semibold text-coral">消耗</p>
+                          <p className="font-semibold text-coral">游玩</p>
                           <p className="text-sm text-slate-400">{format(parseISO(item.created_at), "MM/dd HH:mm")}</p>
                         </div>
                       ) : (
@@ -1331,11 +1462,15 @@ export default function Home() {
                         </div>
                       )}
                       {item.kind === "activity" ? (
-                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 成长效率 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · 随机值 {formatMinutes(Number(item.reward_rate || 0))} · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
+                        <p className="mt-1.5 text-sm text-slate-300">{item.duration_seconds ? `${formatMinutes(item.duration_seconds / 60)}分钟` : `${item.hours}小时${item.minutes}分钟`} · 成长效率 {item.focus_score} · {Number(item.points || 0).toFixed(1)} 积分 · 幸运指数 {formatLuckIndex(Number(item.reward_rate || 0), rewardRateMin, rewardRateMax)} · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)} 分钟</span></p>
                       ) : item.kind === "spend" ? (
-                        <p className="mt-1.5 text-sm text-slate-300"><span className="font-semibold text-coral">-{formatMinutes(item.amount || 0)} 分钟</span> 娱乐时间</p>
+                        item.enjoyment_score !== null && item.enjoyment_score !== undefined ? (
+                          <p className="mt-1.5 text-sm text-slate-300">真实 {formatMinutes(Number(item.actual_minutes || 0))} 分钟 · 游玩体验 {formatMinutes(Number(item.enjoyment_score))} · 奖惩 {formatSignedPercent(Number(item.adjustment_percent || 0))} · <span className="font-semibold text-coral">扣除 {formatMinutes(item.amount || 0)} 分钟</span></p>
+                        ) : (
+                          <p className="mt-1.5 text-sm text-slate-300"><span className="font-semibold text-coral">-{formatMinutes(item.amount || 0)} 分钟</span> 游玩时间</p>
+                        )
                       ) : (
-                        <p className="mt-1.5 text-sm text-slate-300">奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)} 积分</span> · 随机值 {formatMinutes(Number(item.reward_rate || 0))} · 娱乐时间 <span className="font-semibold text-aqua">+{formatMinutes(item.amount || 0)} 分钟</span></p>
+                        <p className="mt-1.5 text-sm text-slate-300">奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)} 积分</span> · 幸运指数 {formatLuckIndex(Number(item.reward_rate || 0), rewardRateMin, rewardRateMax)} · 游玩时间 <span className="font-semibold text-aqua">+{formatMinutes(item.amount || 0)} 分钟</span></p>
                       )}
                     </div>
                     {item.kind !== "reward" && <button disabled={deletingId !== null} aria-label="删除" onClick={() => deleteItem(item)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-coral/10 hover:text-coral disabled:cursor-wait disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"><Trash2 className={deletingId === item.id ? "animate-pulse" : ""} size={16} /></button>}
@@ -1389,6 +1524,38 @@ function FocusScoreControl({ value, onChange }: { value: number; onChange: (valu
       </div>
       <input aria-label="成长效率" className="focus-slider h-10 w-full" type="range" min="0" max="20" value={value} onChange={event => onChange(Number(event.target.value))} />
       <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>20</span></div>
+    </div>
+  );
+}
+
+function EntertainmentScoreControl({
+  value,
+  onChange,
+  maximumAdjustmentPercent,
+}: {
+  value: number;
+  onChange: (value: number) => void;
+  maximumAdjustmentPercent: number;
+}) {
+  const adjustment = calculateEntertainmentCharge(0, value, maximumAdjustmentPercent).adjustmentPercent;
+  const summary = adjustment > 0
+    ? `额外扣除 ${formatMinutes(adjustment)}%`
+    : adjustment < 0
+      ? `减少扣除 ${formatMinutes(Math.abs(adjustment))}%`
+      : "按原时长扣除";
+  const tone = adjustment > 0 ? "text-coral" : adjustment < 0 ? "text-emerald-400" : "text-slate-300";
+
+  return (
+    <div className="rounded-lg border border-line/80 bg-elevated p-4">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <div>
+          <label className="text-sm font-semibold text-slate-300">游玩体验</label>
+          <p className={`mt-1 text-xs tabular-nums ${tone}`}>{summary}</p>
+        </div>
+        <span className={`rounded-md bg-coral/10 px-2.5 py-1 text-xl font-semibold tabular-nums ${tone}`}>{value}</span>
+      </div>
+      <input aria-label="游玩体验" className="focus-slider h-10 w-full" type="range" min="0" max="10" step="1" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
     </div>
   );
 }

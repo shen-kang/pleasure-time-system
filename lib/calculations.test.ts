@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateActivityRewardRange, calculateActivityRewards, calculateGoalBonus, calculateGoalBonusRange, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonus, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
 
 test("one hour at focus 10 and rate 4 earns 10 points and 40 minutes", () => {
   const result = calculateActivityRewards(3600, 10, 4);
@@ -33,6 +33,32 @@ test("activity previews expose the full possible reward range", () => {
   assert.equal(result.minimumEarnedMinutes, 20);
   assert.equal(result.maximumEarnedMinutes, 60);
   assert.equal(result.expectedEarnedMinutes, 40);
+});
+
+test("luck index uses the configured reward range midpoint as one hundred percent", () => {
+  assert.equal(calculateLuckIndex(2, 2, 6), 50);
+  assert.equal(calculateLuckIndex(4, 2, 6), 100);
+  assert.equal(calculateLuckIndex(6, 2, 6), 150);
+  assert.equal(calculateLuckIndex(4.5, 3, 6), 100);
+});
+
+test("entertainment score adjusts the charged time around a neutral score of five", () => {
+  const low = calculateEntertainmentCharge(60, 0, 30);
+  const neutral = calculateEntertainmentCharge(60, 5, 30);
+  const high = calculateEntertainmentCharge(60, 10, 30);
+
+  assert.equal(low.adjustmentPercent, 30);
+  assert.equal(low.chargedMinutes, 78);
+  assert.equal(neutral.adjustmentPercent, 0);
+  assert.equal(neutral.chargedMinutes, 60);
+  assert.equal(high.adjustmentPercent, -30);
+  assert.equal(high.chargedMinutes, 42);
+});
+
+test("entertainment adjustment percentage is configurable and scores interpolate linearly", () => {
+  const result = calculateEntertainmentCharge(100, 7.5, 20);
+  assert.equal(result.adjustmentPercent, -10);
+  assert.equal(result.chargedMinutes, 90);
 });
 
 test("rolling seven days includes today and the previous six calendar days", () => {

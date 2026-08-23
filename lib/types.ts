@@ -29,11 +29,14 @@ export type ActivityRecord = {
    created_at: string;
  };
  
- export type EntertainmentSpend = {
+export type EntertainmentSpend = {
    id: string;
    user_id?: string;
    profile_id: string;
    minutes: number;
+   actual_minutes?: number | null;
+   enjoyment_score?: number | null;
+   adjustment_percent?: number | null;
    duration_seconds?: number | null;
    created_at: string;
  };
@@ -57,6 +60,7 @@ export type ActivityRecord = {
    entertainment_minutes_per_point: number;
    reward_rate_min: number;
    reward_rate_max: number;
+   entertainment_adjustment_percent: number;
    theme: ThemeMode;
    sound_enabled: boolean;
    updated_at: string;

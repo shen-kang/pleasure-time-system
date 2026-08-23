@@ -39,10 +39,42 @@ alter table public.activity_records
 create table if not exists public.entertainment_spends (
   id uuid primary key,
   profile_id text not null,
-  minutes numeric(12, 4) not null check (minutes > 0 and minutes <= 1440),
+  minutes numeric(12, 4) not null check (minutes >= 0 and minutes <= 2880),
+  actual_minutes numeric(12, 4) check (actual_minutes is null or (actual_minutes > 0 and actual_minutes <= 1440)),
+  enjoyment_score numeric(3, 1) check (enjoyment_score is null or (enjoyment_score >= 0 and enjoyment_score <= 10)),
+  adjustment_percent numeric(6, 2) check (adjustment_percent is null or (adjustment_percent >= -100 and adjustment_percent <= 100)),
   duration_seconds integer check (duration_seconds is null or duration_seconds > 0),
   created_at timestamptz not null default now()
 );
+
+alter table public.entertainment_spends
+  add column if not exists actual_minutes numeric(12, 4),
+  add column if not exists enjoyment_score numeric(3, 1),
+  add column if not exists adjustment_percent numeric(6, 2);
+
+alter table public.entertainment_spends
+  drop constraint if exists entertainment_spends_minutes_check;
+alter table public.entertainment_spends
+  add constraint entertainment_spends_minutes_check
+  check (minutes >= 0 and minutes <= 2880);
+
+alter table public.entertainment_spends
+  drop constraint if exists entertainment_spends_actual_minutes_check;
+alter table public.entertainment_spends
+  add constraint entertainment_spends_actual_minutes_check
+  check (actual_minutes is null or (actual_minutes > 0 and actual_minutes <= 1440));
+
+alter table public.entertainment_spends
+  drop constraint if exists entertainment_spends_enjoyment_score_check;
+alter table public.entertainment_spends
+  add constraint entertainment_spends_enjoyment_score_check
+  check (enjoyment_score is null or (enjoyment_score >= 0 and enjoyment_score <= 10));
+
+alter table public.entertainment_spends
+  drop constraint if exists entertainment_spends_adjustment_percent_check;
+alter table public.entertainment_spends
+  add constraint entertainment_spends_adjustment_percent_check
+  check (adjustment_percent is null or (adjustment_percent >= -100 and adjustment_percent <= 100));
 
 create index if not exists activity_records_profile_created_idx
   on public.activity_records (profile_id, created_at desc);
@@ -123,6 +155,8 @@ end $$;
      check (reward_rate_min >= 0.1 and reward_rate_min <= 60),
    reward_rate_max numeric(8, 1) not null default 6
      check (reward_rate_max >= 0.1 and reward_rate_max <= 60),
+   entertainment_adjustment_percent numeric(5, 1) not null default 30
+     check (entertainment_adjustment_percent >= 0 and entertainment_adjustment_percent <= 100),
    theme text not null default 'dark' check (theme in ('dark', 'light')),
    sound_enabled boolean not null default true,
    updated_at timestamptz not null default now()
@@ -130,7 +164,14 @@ end $$;
 
  alter table public.user_settings
    add column if not exists reward_rate_min numeric(8, 1) not null default 2,
-   add column if not exists reward_rate_max numeric(8, 1) not null default 6;
+   add column if not exists reward_rate_max numeric(8, 1) not null default 6,
+   add column if not exists entertainment_adjustment_percent numeric(5, 1) not null default 30;
+
+ alter table public.user_settings
+   drop constraint if exists user_settings_entertainment_adjustment_percent_check;
+ alter table public.user_settings
+   add constraint user_settings_entertainment_adjustment_percent_check
+   check (entertainment_adjustment_percent >= 0 and entertainment_adjustment_percent <= 100);
 
  alter table public.user_settings
    drop constraint if exists user_settings_reward_rate_min_check;

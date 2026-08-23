@@ -66,6 +66,36 @@ export function calculateActivityRewardRange(
   };
 }
 
+export function calculateLuckIndex(rewardRate: number, minimumRewardRate: number, maximumRewardRate: number) {
+  const range = normalizeRewardRange(minimumRewardRate, maximumRewardRate);
+  const baseline = (range.minimum + range.maximum) / 2;
+  const safeRewardRate = Math.max(0, Number.isFinite(rewardRate) ? rewardRate : 0);
+  return baseline > 0 ? safeRewardRate / baseline * 100 : 0;
+}
+
+export function calculateEntertainmentCharge(
+  actualMinutes: number,
+  score: number,
+  maximumAdjustmentPercent: number,
+) {
+  const safeActualMinutes = Math.max(0, Number.isFinite(actualMinutes) ? actualMinutes : 0);
+  const safeScore = Math.min(10, Math.max(0, Number.isFinite(score) ? score : 5));
+  const safeMaximumAdjustmentPercent = Math.min(100, Math.max(0,
+    Number.isFinite(maximumAdjustmentPercent) ? maximumAdjustmentPercent : 0,
+  ));
+  const adjustmentPercent = ((5 - safeScore) / 5) * safeMaximumAdjustmentPercent;
+  const multiplier = 1 + adjustmentPercent / 100;
+
+  return {
+    actualMinutes: safeActualMinutes,
+    score: safeScore,
+    maximumAdjustmentPercent: safeMaximumAdjustmentPercent,
+    adjustmentPercent,
+    multiplier,
+    chargedMinutes: safeActualMinutes * multiplier,
+  };
+}
+
 export function sumRollingPoints(records: PointRecord[], days: number, now = new Date()) {
   const start = startOfDay(addDays(now, -(days - 1)));
   return records
