@@ -3,6 +3,7 @@ import { GoalRewardType } from "@/lib/types";
 
 type PointRecord = { created_at: string; points: number };
 type MinuteRecord = { created_at: string; minutes: number };
+const GROWTH_SCORE_POINT_MULTIPLIER = 2;
 
 export type GoalDefinition = {
   type: GoalRewardType;
@@ -41,7 +42,7 @@ export function drawRewardRate(minimum: number, maximum: number, randomValue = M
 export function calculateActivityRewards(durationSeconds: number, focusScore: number, rewardRate: number) {
   const safeSeconds = Math.max(0, durationSeconds);
   const decimalHours = safeSeconds / 3600;
-  const points = decimalHours * focusScore;
+  const points = decimalHours * focusScore * GROWTH_SCORE_POINT_MULTIPLIER;
   return {
     decimalHours,
     points,

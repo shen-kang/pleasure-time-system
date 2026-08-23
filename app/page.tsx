@@ -43,7 +43,6 @@ function writeLocal(key: string, value: unknown) {
   window.localStorage.setItem(key, JSON.stringify(value));
 }
 
-function decimalHours(hours: number, minutes: number) { return hours + minutes / 60; }
 function clampNumber(value: number, min: number, max: number) { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
 function formatRewardHours(minutes: number) { return Number((minutes / 60).toFixed(2)).toLocaleString("zh-CN", { maximumFractionDigits: 2 }); }
@@ -831,14 +830,14 @@ export default function Home() {
     const h = clampNumber(Math.floor(Number(hours)), 0, 24), m = clampNumber(Math.floor(Number(minutes)), 0, 59);
     if (!selectedCat) { showToast("请先选择项目", "error"); return; }
     if (h === 0 && m === 0) { showToast("请填写时间", "error"); return; }
-    const dec = decimalHours(h, m), pts = dec * focusScore;
     const drawnRewardRate = drawRewardRate(rewardRateMin, rewardRateMax, secureRandomValue());
+    const reward = calculateActivityRewards(h * 3600 + m * 60, focusScore, drawnRewardRate);
     const item: ActivityRecord = {
       id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "",
-      category: selectedCat, hours: h, minutes: m, decimal_hours: Number(dec.toFixed(6)),
+      category: selectedCat, hours: h, minutes: m, decimal_hours: Number(reward.decimalHours.toFixed(6)),
       focus_score: focusScore,
-      points: Number(pts.toFixed(4)),
-      earned_minutes: Number((pts * drawnRewardRate).toFixed(4)),
+      points: Number(reward.points.toFixed(4)),
+      earned_minutes: Number(reward.earnedMinutes.toFixed(4)),
       entertainment_minutes_per_point: drawnRewardRate,
       created_at: new Date().toISOString(),
     };

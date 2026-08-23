@@ -2,22 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonus, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
 
-test("one hour at focus 10 and rate 4 earns 10 points and 40 minutes", () => {
+test("one hour at growth score 10 and rate 4 earns 20 points and 80 minutes", () => {
   const result = calculateActivityRewards(3600, 10, 4);
   assert.equal(result.decimalHours, 1);
-  assert.equal(result.points, 10);
-  assert.equal(result.earnedMinutes, 40);
+  assert.equal(result.points, 20);
+  assert.equal(result.earnedMinutes, 80);
 });
 
 test("half-point growth scores preserve fractional points and rewards", () => {
   const result = calculateActivityRewards(3600, 6.5, 4);
   assert.equal(result.decimalHours, 1);
-  assert.equal(result.points, 6.5);
-  assert.equal(result.earnedMinutes, 26);
+  assert.equal(result.points, 13);
+  assert.equal(result.earnedMinutes, 52);
+});
+
+test("two hours at growth score 5 earns 20 points", () => {
+  const result = calculateActivityRewards(7200, 5, 4);
+  assert.equal(result.points, 20);
+  assert.equal(result.earnedMinutes, 80);
 });
 
 test("second-level durations remain precise", () => {
-  const result = calculateActivityRewards(90, 12, 5);
+  const result = calculateActivityRewards(90, 6, 5);
   assert.equal(result.decimalHours, 0.025);
   assert.ok(Math.abs(result.points - 0.3) < 1e-12);
   assert.ok(Math.abs(result.earnedMinutes - 1.5) < 1e-12);
@@ -36,10 +42,10 @@ test("reversed reward boundaries are normalized", () => {
 
 test("activity previews expose the full possible reward range", () => {
   const result = calculateActivityRewardRange(3600, 10, 2, 6);
-  assert.equal(result.points, 10);
-  assert.equal(result.minimumEarnedMinutes, 20);
-  assert.equal(result.maximumEarnedMinutes, 60);
-  assert.equal(result.expectedEarnedMinutes, 40);
+  assert.equal(result.points, 20);
+  assert.equal(result.minimumEarnedMinutes, 40);
+  assert.equal(result.maximumEarnedMinutes, 120);
+  assert.equal(result.expectedEarnedMinutes, 80);
 });
 
 test("luck index uses the configured reward range midpoint as one hundred percent", () => {
