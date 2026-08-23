@@ -5,7 +5,8 @@ create table if not exists public.activity_records (
   hours integer not null check (hours >= 0 and hours <= 24),
   minutes integer not null check (minutes >= 0 and minutes <= 59),
   decimal_hours numeric(12, 6) not null,
-  focus_score integer not null check (focus_score >= 0 and focus_score <= 20),
+  focus_score numeric(4, 1) not null
+    check (focus_score >= 0 and focus_score <= 10 and mod(focus_score * 2, 1) = 0),
   points numeric(12, 4) not null,
   earned_minutes numeric(12, 4) not null,
   entertainment_minutes_per_point numeric(8, 2) not null default 4
@@ -18,6 +19,17 @@ create table if not exists public.activity_records (
 -- Categories are user-managed now, so remove that obsolete restriction.
 alter table public.activity_records
   drop constraint if exists activity_records_category_check;
+
+-- Growth efficiency uses a 0-10 scale in half-point steps. NOT VALID keeps
+-- historical scores above 10 readable while enforcing the new scale on writes.
+alter table public.activity_records
+  drop constraint if exists activity_records_focus_score_check;
+alter table public.activity_records
+  alter column focus_score type numeric(4, 1) using focus_score::numeric;
+alter table public.activity_records
+  add constraint activity_records_focus_score_check
+  check (focus_score >= 0 and focus_score <= 10 and mod(focus_score * 2, 1) = 0)
+  not valid;
 
 alter table public.activity_records
   add column if not exists entertainment_minutes_per_point numeric(8, 2);
@@ -41,7 +53,11 @@ create table if not exists public.entertainment_spends (
   profile_id text not null,
   minutes numeric(12, 4) not null check (minutes >= 0 and minutes <= 2880),
   actual_minutes numeric(12, 4) check (actual_minutes is null or (actual_minutes > 0 and actual_minutes <= 1440)),
-  enjoyment_score numeric(3, 1) check (enjoyment_score is null or (enjoyment_score >= 0 and enjoyment_score <= 10)),
+  enjoyment_score numeric(3, 1) check (
+    enjoyment_score is null or (
+      enjoyment_score >= 0 and enjoyment_score <= 10 and mod(enjoyment_score * 2, 1) = 0
+    )
+  ),
   adjustment_percent numeric(6, 2) check (adjustment_percent is null or (adjustment_percent >= -100 and adjustment_percent <= 100)),
   duration_seconds integer check (duration_seconds is null or duration_seconds > 0),
   created_at timestamptz not null default now()
@@ -68,7 +84,11 @@ alter table public.entertainment_spends
   drop constraint if exists entertainment_spends_enjoyment_score_check;
 alter table public.entertainment_spends
   add constraint entertainment_spends_enjoyment_score_check
-  check (enjoyment_score is null or (enjoyment_score >= 0 and enjoyment_score <= 10));
+  check (
+    enjoyment_score is null or (
+      enjoyment_score >= 0 and enjoyment_score <= 10 and mod(enjoyment_score * 2, 1) = 0
+    )
+  );
 
 alter table public.entertainment_spends
   drop constraint if exists entertainment_spends_adjustment_percent_check;

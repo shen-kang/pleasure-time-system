@@ -42,7 +42,11 @@ alter table public.entertainment_spends
   drop constraint if exists entertainment_spends_enjoyment_score_check;
 alter table public.entertainment_spends
   add constraint entertainment_spends_enjoyment_score_check
-  check (enjoyment_score is null or (enjoyment_score >= 0 and enjoyment_score <= 10));
+  check (
+    enjoyment_score is null or (
+      enjoyment_score >= 0 and enjoyment_score <= 10 and mod(enjoyment_score * 2, 1) = 0
+    )
+  );
 
 alter table public.entertainment_spends
   drop constraint if exists entertainment_spends_adjustment_percent_check;

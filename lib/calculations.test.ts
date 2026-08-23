@@ -9,6 +9,13 @@ test("one hour at focus 10 and rate 4 earns 10 points and 40 minutes", () => {
   assert.equal(result.earnedMinutes, 40);
 });
 
+test("half-point growth scores preserve fractional points and rewards", () => {
+  const result = calculateActivityRewards(3600, 6.5, 4);
+  assert.equal(result.decimalHours, 1);
+  assert.equal(result.points, 6.5);
+  assert.equal(result.earnedMinutes, 26);
+});
+
 test("second-level durations remain precise", () => {
   const result = calculateActivityRewards(90, 12, 5);
   assert.equal(result.decimalHours, 0.025);

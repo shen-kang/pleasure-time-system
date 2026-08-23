@@ -1520,10 +1520,10 @@ function FocusScoreControl({ value, onChange }: { value: number; onChange: (valu
     <div className="rounded-lg border border-line/80 bg-elevated p-4">
       <div className="mb-2 flex items-center justify-between">
         <label className="text-sm font-semibold text-slate-300">成长效率</label>
-        <span className="rounded-md bg-aqua/10 px-2.5 py-1 text-xl font-semibold tabular-nums text-aqua">{value}</span>
+        <span className="rounded-md bg-aqua/10 px-2.5 py-1 text-xl font-semibold tabular-nums text-aqua">{formatMinutes(value)}</span>
       </div>
-      <input aria-label="成长效率" className="focus-slider h-10 w-full" type="range" min="0" max="20" value={value} onChange={event => onChange(Number(event.target.value))} />
-      <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>20</span></div>
+      <input aria-label="成长效率" className="focus-slider h-10 w-full" type="range" min="0" max="10" step="0.5" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
     </div>
   );
 }
@@ -1552,9 +1552,9 @@ function EntertainmentScoreControl({
           <label className="text-sm font-semibold text-slate-300">游玩体验</label>
           <p className={`mt-1 text-xs tabular-nums ${tone}`}>{summary}</p>
         </div>
-        <span className={`rounded-md bg-coral/10 px-2.5 py-1 text-xl font-semibold tabular-nums ${tone}`}>{value}</span>
+        <span className={`rounded-md bg-coral/10 px-2.5 py-1 text-xl font-semibold tabular-nums ${tone}`}>{formatMinutes(value)}</span>
       </div>
-      <input aria-label="游玩体验" className="focus-slider h-10 w-full" type="range" min="0" max="10" step="1" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <input aria-label="游玩体验" className="focus-slider h-10 w-full" type="range" min="0" max="10" step="0.5" value={value} onChange={event => onChange(Number(event.target.value))} />
       <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
     </div>
   );
