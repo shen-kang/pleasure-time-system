@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimerKind, UserCategory, UserSettings } from "@/lib/types";
-import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, calculateStoredMinutes, drawRewardRate, GOAL_DEFINITIONS, sumGoalRoundPoints, sumRollingPoints } from "@/lib/calculations";
 
 const DAILY_TARGET = 80;
 const ROLLING_WEEK_DAYS = 7;
@@ -529,14 +529,15 @@ export default function Home() {
       const periodSpends = spends.filter(s => { const c = parseISO(s.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(s => period === "year" ? parseISO(s.created_at).getMonth() === i : isSameDay(parseISO(s.created_at), date))
       const entMins = periodSpends.reduce((s, spend) => s + actualSpendMinutes(spend), 0);
-      const chargedMins = periodSpends.reduce((s, spend) => s + Number(spend.minutes), 0);
+      const deductedMins = periodSpends.reduce((s, spend) => s + Number(spend.minutes), 0);
       const earnedMins = records.filter(r => { const c = parseISO(r.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(r => period === "year" ? parseISO(r.created_at).getMonth() === i : isSameDay(parseISO(r.created_at), date))
         .reduce((s, r) => s + r.earned_minutes, 0);
       const rewardMins = goalRewards.filter(reward => { const c = parseISO(reward.awarded_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(reward => period === "year" ? parseISO(reward.awarded_at).getMonth() === i : isSameDay(parseISO(reward.awarded_at), date))
         .reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
-      return { label: chartLabel(date, period), 积分: Number(pts.toFixed(1)), 游玩: Number((entMins / 60).toFixed(2)), 储藏: Number(((earnedMins + rewardMins - chargedMins) / 60).toFixed(2)) };
+      const storedMins = calculateStoredMinutes(earnedMins, rewardMins, deductedMins);
+      return { label: chartLabel(date, period), 积分: Number(pts.toFixed(1)), 游玩: Number((entMins / 60).toFixed(2)), 储藏: Number((storedMins / 60).toFixed(2)) };
     });
   }, [goalRewards, period, records, spends]);
 
@@ -1413,8 +1414,8 @@ export default function Home() {
                   <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
                   {period !== "year" && <ReferenceLine yAxisId="left" y={DAILY_TARGET} stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="6 4" label={{ value: "目标线", position: "insideTopRight", fill: "#F59E0B", fontSize: 11 }} />}
                   <Bar yAxisId="left" dataKey="积分" fill="#20B8AE" name="积分" barSize={period === "month" ? 5 : 12} radius={[4, 4, 0, 0]} fillOpacity={highlightedLine === null || highlightedLine === "积分" ? 1 : 0.15} />
-                  <Line yAxisId="right" type="monotone" dataKey="游玩" stroke="#FF745F" strokeWidth={2} dot={false} name="游玩(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "游玩(小时)" ? 1 : 0.15} />
-                  <Line yAxisId="right" type="monotone" dataKey="储藏" stroke="#16A34A" strokeWidth={2} dot={false} name="储藏(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "储藏(小时)" ? 1 : 0.15} />
+                  <Line yAxisId="right" type="monotone" dataKey="游玩" stroke="#FF745F" strokeWidth={2} dot={false} name="真实游玩(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "真实游玩(小时)" ? 1 : 0.15} />
+                  <Line yAxisId="right" type="monotone" dataKey="储藏" stroke="#16A34A" strokeWidth={2} dot={false} name="净储藏(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "净储藏(小时)" ? 1 : 0.15} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>

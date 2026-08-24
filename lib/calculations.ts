@@ -97,6 +97,14 @@ export function calculateEntertainmentCharge(
   };
 }
 
+export function calculateStoredMinutes(
+  activityEarnedMinutes: number,
+  goalRewardMinutes: number,
+  deductedMinutes: number,
+) {
+  return activityEarnedMinutes + goalRewardMinutes - deductedMinutes;
+}
+
 export function sumRollingPoints(records: PointRecord[], days: number, now = new Date()) {
   const start = startOfDay(addDays(now, -(days - 1)));
   return records

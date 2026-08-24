@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonus, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, drawRewardRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonus, calculateGoalBonusRange, calculateLuckIndex, calculateRollingEntertainmentAverageHours, calculateStoredMinutes, drawRewardRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints } from "./calculations";
 
 test("one hour at growth score 10 and rate 4 earns 20 points and 80 minutes", () => {
   const result = calculateActivityRewards(3600, 10, 4);
@@ -72,6 +72,12 @@ test("entertainment adjustment percentage is configurable and scores interpolate
   const result = calculateEntertainmentCharge(100, 7.5, 20);
   assert.equal(result.adjustmentPercent, -10);
   assert.equal(result.chargedMinutes, 90);
+});
+
+test("daily stored time subtracts the rated balance deduction", () => {
+  const charge = calculateEntertainmentCharge(60, 10, 30);
+  assert.equal(charge.chargedMinutes, 42);
+  assert.equal(calculateStoredMinutes(100, 20, charge.chargedMinutes), 78);
 });
 
 test("rolling seven days includes today and the previous six calendar days", () => {
