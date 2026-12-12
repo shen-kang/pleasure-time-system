@@ -1,16 +1,18 @@
 "use client";
 
 import { addDays, endOfDay, format, isAfter, isSameDay, parseISO, startOfMonth, startOfWeek, startOfYear } from "date-fns";
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, Flame, LogOut, Plus, Settings, Sparkles, Trash2, Wifi, WifiOff } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, Flame, Gamepad2, LogOut, Play, Plus, RotateCcw, Settings, ShieldAlert, Sparkles, Square, Timer, Trash2, Wifi, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase, hasSupabaseConfig } from "@/lib/supabase";
 import { ActivityRecord, colorPalette, EntertainmentSpend, Period, UserCategory } from "@/lib/types";
 
 const DAILY_TARGET = 80;
+const AUTO_PLAY_IDLE_SECONDS = 60;
 const recordStoragePrefix = "pleasure-records-";
 const spendStoragePrefix = "pleasure-spends-";
+const timerStoragePrefix = "pleasure-timer-";
 const chartTooltipStyle = {
   backgroundColor: "#171A18",
   border: "1px solid #343936",
@@ -33,6 +35,35 @@ function writeLocal(key: string, value: unknown) {
 function decimalHours(hours: number, minutes: number) { return hours + minutes / 60; }
 function clampNumber(value: number, min: number, max: number) { return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)); }
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
+function formatClock(totalSeconds: number) {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+function playAlertTone() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(520, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(360, ctx.currentTime + 0.25);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.3);
+  } catch {
+    // Ignore browser autoplay restrictions before user gesture
+  }
+}
 function contrastTextColor(hex: string) {
   const value = hex.replace("#", "");
   if (value.length !== 6) return "#FFFFFF";
@@ -46,6 +77,17 @@ function chartLabel(date: Date, period: Period) {
   if (period === "month") return format(date, "MM/dd");
   return format(date, "MM月");
 }
+
+type TimerMode = "idle" | "activity" | "play";
+
+type TimerState = {
+  mode: TimerMode;
+  startedAt: number | null;
+  idleSince: number;
+  category: string;
+  autoPlayEnabled: boolean;
+  autoStartedPlay: boolean;
+};
 
 type HistoryItem = {
   id: string;
@@ -80,7 +122,7 @@ export default function Home() {
       if (!session) router.replace("/login"); else { setUserId(session.user.id); setUserEmail(session.user.email || ""); }
     });
     return () => subscription.unsubscribe();
-  }, []);
+  }, [router]);
 
   // ---------- state ----------
   const [categories, setCategories] = useState<UserCategory[]>([]);
@@ -102,49 +144,171 @@ export default function Home() {
   const [saving, setSaving] = useState<"activity" | "spend" | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  // ---------- live timer state ----------
+  const [timer, setTimer] = useState<TimerState>(() => ({
+    mode: "idle",
+    startedAt: null,
+    idleSince: Date.now(),
+    category: "",
+    autoPlayEnabled: true,
+    autoStartedPlay: false,
+  }));
+  const [timerHydrated, setTimerHydrated] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const toastTimerRef = useRef<number | null>(null);
+
   // ---------- toast ----------
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
-  function showToast(msg: string, type: "success" | "error" = "success") {
+  const showToast = useCallback((msg: string, type: "success" | "error" = "success") => {
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 2200);
-  }
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  useEffect(() => () => { if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current); }, []);
+
+  // ---------- hydrate & persist timer ----------
+  useEffect(() => {
+    if (authLoading) return;
+    const key = timerStoragePrefix + (userId || "local");
+    const now = Date.now();
+    const saved = readLocal<Partial<TimerState> | null>(key, null);
+    if (saved && (saved.mode === "idle" || saved.mode === "activity" || saved.mode === "play")) {
+      const autoPlayEnabled = saved.autoPlayEnabled ?? true;
+      const idleSince = typeof saved.idleSince === "number" ? saved.idleSince : now;
+      if (saved.mode === "idle" && autoPlayEnabled && now - idleSince >= AUTO_PLAY_IDLE_SECONDS * 1000) {
+        setTimer({
+          mode: "play",
+          startedAt: idleSince + AUTO_PLAY_IDLE_SECONDS * 1000,
+          idleSince,
+          category: typeof saved.category === "string" ? saved.category : "",
+          autoPlayEnabled,
+          autoStartedPlay: true,
+        });
+      } else {
+        setTimer({
+          mode: saved.mode,
+          startedAt: typeof saved.startedAt === "number" ? saved.startedAt : null,
+          idleSince,
+          category: typeof saved.category === "string" ? saved.category : "",
+          autoPlayEnabled,
+          autoStartedPlay: Boolean(saved.autoStartedPlay),
+        });
+      }
+    } else {
+      setTimer({
+        mode: "idle",
+        startedAt: null,
+        idleSince: now,
+        category: "",
+        autoPlayEnabled: true,
+        autoStartedPlay: false,
+      });
+    }
+    setNowMs(now);
+    setTimerHydrated(true);
+  }, [authLoading, userId]);
+
+  useEffect(() => {
+    if (!timerHydrated) return;
+    writeLocal(timerStoragePrefix + (userId || "local"), timer);
+  }, [timer, timerHydrated, userId]);
+
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const id = window.setInterval(tick, 1000);
+    const onVisibility = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  // Auto-start entertainment play timer when idle for more than 1 minute
+  useEffect(() => {
+    if (!timerHydrated || authLoading) return;
+    if (timer.mode !== "idle" || !timer.autoPlayEnabled) return;
+    const idleElapsedMs = nowMs - timer.idleSince;
+    if (idleElapsedMs >= AUTO_PLAY_IDLE_SECONDS * 1000) {
+      const autoStartAt = timer.idleSince + AUTO_PLAY_IDLE_SECONDS * 1000;
+      setTimer(prev => {
+        if (prev.mode !== "idle" || !prev.autoPlayEnabled) return prev;
+        return {
+          ...prev,
+          mode: "play",
+          startedAt: autoStartAt,
+          autoStartedPlay: true,
+        };
+      });
+      playAlertTone();
+      showToast("空闲已超过 1 分钟，已自动启动游玩计时！", "error");
+    }
+  }, [nowMs, timer.mode, timer.idleSince, timer.autoPlayEnabled, timerHydrated, authLoading, showToast]);
+
+  const activeElapsedSec = timer.startedAt ? Math.max(0, Math.floor((nowMs - timer.startedAt) / 1000)) : 0;
+  const idleRemainingSec = timer.mode === "idle" && timer.autoPlayEnabled
+    ? Math.max(0, AUTO_PLAY_IDLE_SECONDS - Math.floor((nowMs - timer.idleSince) / 1000))
+    : AUTO_PLAY_IDLE_SECONDS;
+
+  useEffect(() => {
+    if (!timerHydrated) return;
+    if (timer.mode === "activity") {
+      document.title = `[${timer.category || "活动"} ${formatClock(activeElapsedSec)}] 欢愉值时间银行`;
+    } else if (timer.mode === "play") {
+      document.title = `[游玩中 ${formatClock(activeElapsedSec)}] 欢愉值时间银行`;
+    } else if (timer.autoPlayEnabled) {
+      document.title = `[待机 ${formatClock(idleRemainingSec)}] 欢愉值时间银行`;
+    } else {
+      document.title = "欢愉值时间银行";
+    }
+  }, [timerHydrated, timer.mode, timer.category, timer.autoPlayEnabled, activeElapsedSec, idleRemainingSec]);
 
   // ---------- load categories ----------
- useEffect(() => {
-   const catClient = supabase;
-   if (!userId || !catClient) return;
-   const uid = userId;
-   (async () => {
-     const { data } = await catClient.from("categories").select("*").eq("user_id", uid).order("created_at");
-     if (data && data.length > 0) {
-       setCategories(data);
-     } else {
-       const defaults: UserCategory[] = colorPalette.slice(0, 5).map((c, i) => ({
-         id: crypto.randomUUID(), name: ["投资","套利","健身","羽毛球","阅读"][i], color: c, created_at: new Date().toISOString(),
-       }));
-       await catClient.from("categories").insert(defaults.map(d => ({ ...d, user_id: uid })));
-       setCategories(defaults);
-     }
-   })();
+  useEffect(() => {
+    const catClient = supabase;
+    if (!userId || !catClient) return;
+    const uid = userId;
+    (async () => {
+      const { data } = await catClient.from("categories").select("*").eq("user_id", uid).order("created_at");
+      if (data && data.length > 0) {
+        setCategories(data);
+      } else {
+        const defaults: UserCategory[] = colorPalette.slice(0, 5).map((c, i) => ({
+          id: crypto.randomUUID(), name: ["投资","套利","健身","羽毛球","阅读"][i], color: c, created_at: new Date().toISOString(),
+        }));
+        await catClient.from("categories").insert(defaults.map(d => ({ ...d, user_id: uid })));
+        setCategories(defaults);
+      }
+    })();
   }, [userId]);
 
-  useEffect(() => { if (categories.length > 0 && !selectedCat) setSelectedCat(categories[0].name); }, [categories]);
+  useEffect(() => {
+    if (categories.length === 0 && !supabase) {
+      const defaults: UserCategory[] = colorPalette.slice(0, 5).map((c, i) => ({
+        id: `local-cat-${i}`, name: ["投资","套利","健身","羽毛球","阅读"][i], color: c, created_at: new Date().toISOString(),
+      }));
+      setCategories(defaults);
+    }
+  }, [categories.length]);
+
+  useEffect(() => { if (categories.length > 0 && !selectedCat) setSelectedCat(categories[0].name); }, [categories, selectedCat]);
 
   // ---------- load records ----------
   useEffect(() => {
     const rk = recordStoragePrefix + (userId || "local");
     const sk = spendStoragePrefix + (userId || "local");
     setRecords(readLocal(rk, [])); setSpends(readLocal(sk, []));
-   const recClient = supabase;
-   if (!recClient || !userId) return;
-   setSyncState("cloud");
-   const uid = userId;
+    const recClient = supabase;
+    if (!recClient || !userId) return;
+    setSyncState("cloud");
+    const uid = userId;
 
-   const load = async () => {
-     const [{ data: rd }, { data: sd }] = await Promise.all([
-       recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
-       recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
-     ]);
+    const load = async () => {
+      const [{ data: rd }, { data: sd }] = await Promise.all([
+        recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+      ]);
       if (rd) { setRecords(rd as ActivityRecord[]); writeLocal(rk, rd); }
       if (sd) { setSpends(sd as EntertainmentSpend[]); writeLocal(sk, sd); }
     };
@@ -183,6 +347,14 @@ export default function Home() {
     return { decimal: dec, points: pts, earned: pts * 4 };
   }, [focusScore, hours, minutes]);
 
+  const liveActivityPreview = useMemo(() => {
+    const dec = activeElapsedSec / 3600;
+    const pts = dec * focusScore;
+    return { points: pts, earned: pts * 4 };
+  }, [activeElapsedSec, focusScore]);
+
+  const livePlayMinutes = useMemo(() => Math.round((activeElapsedSec / 60) * 10) / 10, [activeElapsedSec]);
+
   const weekPoints = useMemo(() => {
     const start = startOfWeek(new Date(), { weekStartsOn: 1 });
     return records.filter(r => !isAfter(start, parseISO(r.created_at))).reduce((s, r) => s + r.points, 0);
@@ -211,13 +383,11 @@ export default function Home() {
   const todayEntertainment = useMemo(() => {
     const now = new Date();
     const yesterday = addDays(now, -1);
-    // Today's entertainment (spend minutes converted to hours)
     const todayMins = spends
       .filter(s => isSameDay(parseISO(s.created_at), now))
       .reduce((s, i) => s + i.minutes, 0);
     const todayHours = Number((todayMins / 60).toFixed(1));
 
-    // Keep the production dashboard definition: rolling 7/30-day average, excluding today.
     const weekStart = addDays(now, -7);
     const weekSpends = spends.filter(s => {
       const d = parseISO(s.created_at);
@@ -247,7 +417,7 @@ export default function Home() {
         .filter(r => period === "year" ? parseISO(r.created_at).getMonth() === i : isSameDay(parseISO(r.created_at), date))
         .reduce((s, r) => s + r.points, 0);
       const entMins = spends.filter(s => { const c = parseISO(s.created_at); return !isAfter(start, c) && !isAfter(c, next); })
-        .filter(s => period === "year" ? parseISO(s.created_at).getMonth() === i : isSameDay(parseISO(s.created_at), date))
+        .filter(r => period === "year" ? parseISO(s.created_at).getMonth() === i : isSameDay(parseISO(s.created_at), date))
         .reduce((s, r) => s + r.minutes, 0);
       const earnedMins = records.filter(r => { const c = parseISO(r.created_at); return !isAfter(start, c) && !isAfter(c, next); })
         .filter(r => period === "year" ? parseISO(r.created_at).getMonth() === i : isSameDay(parseISO(r.created_at), date))
@@ -280,16 +450,17 @@ export default function Home() {
   }, [records, spends]);
 
   // ---------- actions ----------
-  async function addRecord() {
-    if (saving) return;
-    const h = clampNumber(Math.floor(Number(hours)), 0, 24), m = clampNumber(Math.floor(Number(minutes)), 0, 59);
-    if (!selectedCat) { showToast("请先选择活动分类", "error"); return; }
-    if (h === 0 && m === 0) { showToast("请填写时间", "error"); return; }
-    const dec = decimalHours(h, m), pts = dec * focusScore;
+  async function saveActivityRecord(cat: string, rawHours: number, rawMinutes: number, score: number, toastPrefix?: string): Promise<boolean> {
+    if (saving) return false;
+    const h = clampNumber(Math.floor(rawHours), 0, 24);
+    const m = h === 24 ? 0 : clampNumber(Math.floor(rawMinutes), 0, 59);
+    if (!cat) { showToast("请先选择活动分类", "error"); return false; }
+    if (h === 0 && m === 0) { showToast("请填写时间", "error"); return false; }
+    const dec = decimalHours(h, m), pts = dec * score;
     const item: ActivityRecord = {
       id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "",
-      category: selectedCat, hours: h, minutes: m, decimal_hours: Number(dec.toFixed(2)),
-      focus_score: focusScore, points: Number(pts.toFixed(2)), earned_minutes: Number((pts * 4).toFixed(1)),
+      category: cat, hours: h, minutes: m, decimal_hours: Number(dec.toFixed(2)),
+      focus_score: score, points: Number(pts.toFixed(2)), earned_minutes: Number((pts * 4).toFixed(1)),
       created_at: new Date().toISOString(),
     };
     setSaving("activity");
@@ -299,39 +470,177 @@ export default function Home() {
         if (error) {
           const blockedByOldCategoryRule = error.message.toLowerCase().includes("category") && error.message.toLowerCase().includes("check");
           showToast(blockedByOldCategoryRule ? "数据库需要升级后才能记录自定义分类" : `保存失败：${error.message}`, "error");
-          return;
+          return false;
         }
       }
       setRecords(current => [item, ...current.filter(record => record.id !== item.id)]);
-      showToast("记录成功！+" + formatMinutes(item.earned_minutes) + " 分钟娱乐时间");
+      showToast((toastPrefix || "记录成功！") + "+" + formatMinutes(item.earned_minutes) + " 分钟娱乐时间");
+      return true;
     } catch {
       showToast("网络连接失败，本次活动尚未保存", "error");
+      return false;
     } finally {
       setSaving(null);
     }
   }
 
-  async function addSpend() {
-    if (saving) return;
-    const rawAmount = Math.floor(Number(spendMinutes));
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) { showToast("请输入正确的分钟数", "error"); return; }
+  async function saveSpendRecord(rawAmountInput: number, allowOverdraft: boolean, toastPrefix?: string): Promise<boolean> {
+    if (saving) return false;
+    const rawAmount = Math.floor(rawAmountInput);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) { showToast("请输入正确的分钟数", "error"); return false; }
     const amount = clampNumber(rawAmount, 1, 1440);
-    if (amount > totals.balance) { showToast(`当前只有 ${formatMinutes(totals.balance)} 分钟可用`, "error"); return; }
+    if (!allowOverdraft && amount > totals.balance) {
+      showToast(`当前只有 ${formatMinutes(totals.balance)} 分钟可用`, "error");
+      return false;
+    }
     const item: EntertainmentSpend = { id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "", minutes: amount, created_at: new Date().toISOString() };
     setSaving("spend");
     try {
       if (supabase && userId) {
         const { error } = await supabase.from("entertainment_spends").insert({ ...item, user_id: userId });
-        if (error) { showToast(`保存失败：${error.message}`, "error"); return; }
+        if (error) { showToast(`保存失败：${error.message}`, "error"); return false; }
       }
       setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
-      setSpendMinutes("");
-      showToast("消耗 " + amount + " 分钟娱乐时间");
+      const nextBalance = totals.balance - amount;
+      if (allowOverdraft && nextBalance < 0) {
+        showToast(`${toastPrefix || "已扣除"} ${amount} 分钟（当前透支 ${formatMinutes(Math.abs(nextBalance))} 分钟）`, "error");
+      } else {
+        showToast(`${toastPrefix || "消耗"} ${amount} 分钟娱乐时间`);
+      }
+      return true;
     } catch {
       showToast("网络连接失败，本次消耗尚未保存", "error");
+      return false;
     } finally {
       setSaving(null);
     }
+  }
+
+  async function addRecord() {
+    const ok = await saveActivityRecord(selectedCat, Number(hours), Number(minutes), focusScore);
+    if (ok && timer.mode === "idle") {
+      const now = Date.now();
+      setNowMs(now);
+      setTimer(prev => ({ ...prev, idleSince: now }));
+    }
+  }
+
+  async function addSpend() {
+    const ok = await saveSpendRecord(Number(spendMinutes), false);
+    if (ok) {
+      setSpendMinutes("");
+      if (timer.mode === "idle") {
+        const now = Date.now();
+        setNowMs(now);
+        setTimer(prev => ({ ...prev, idleSince: now }));
+      }
+    }
+  }
+
+  // ---------- timer actions ----------
+  function startActivityTimer(categoryOverride?: string) {
+    const targetCat = categoryOverride || selectedCat || categories[0]?.name || "投资";
+    const now = Date.now();
+    setNowMs(now);
+    setTimer(prev => ({
+      ...prev,
+      mode: "activity",
+      startedAt: now,
+      category: targetCat,
+      autoStartedPlay: false,
+    }));
+    showToast(`已开始「${targetCat}」计时`);
+  }
+
+  function startPlayTimer() {
+    const now = Date.now();
+    setNowMs(now);
+    setTimer(prev => ({
+      ...prev,
+      mode: "play",
+      startedAt: now,
+      autoStartedPlay: false,
+    }));
+    showToast("已开始游玩时间计时");
+  }
+
+  async function finishActivityTimer(nextMode: "idle" | "play" = "idle") {
+    if (saving || timer.mode !== "activity" || !timer.startedAt) return;
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - timer.startedAt) / 1000));
+    const activeCat = timer.category || selectedCat || categories[0]?.name || "投资";
+
+    if (nextMode === "play" && elapsedSec < 30) {
+      const now = Date.now();
+      setNowMs(now);
+      setTimer(prev => ({ ...prev, mode: "play", startedAt: now, autoStartedPlay: false }));
+      showToast("活动不足 30 秒未计入，已切换至游玩计时");
+      return;
+    }
+
+    const totalMins = clampNumber(Math.max(1, Math.round(elapsedSec / 60)), 1, 1440);
+    const h = Math.floor(totalMins / 60);
+    const m = h === 24 ? 0 : totalMins % 60;
+    const ok = await saveActivityRecord(activeCat, h, m, focusScore, `「${activeCat}」已记录 ${totalMins} 分钟，`);
+    if (!ok) return;
+
+    const now = Date.now();
+    setNowMs(now);
+    if (nextMode === "play") {
+      setTimer(prev => ({ ...prev, mode: "play", startedAt: now, idleSince: now, autoStartedPlay: false }));
+    } else {
+      setTimer(prev => ({ ...prev, mode: "idle", startedAt: null, idleSince: now, autoStartedPlay: false }));
+    }
+  }
+
+  async function finishPlayTimer(nextMode: "idle" | "activity" = "idle") {
+    if (saving || timer.mode !== "play" || !timer.startedAt) return;
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - timer.startedAt) / 1000));
+    const targetCat = selectedCat || categories[0]?.name || "投资";
+
+    if (elapsedSec < 30) {
+      const now = Date.now();
+      setNowMs(now);
+      if (nextMode === "activity") {
+        setTimer(prev => ({ ...prev, mode: "activity", startedAt: now, category: targetCat, autoStartedPlay: false }));
+        showToast(`游玩不足 30 秒未扣除，已开始「${targetCat}」计时`);
+      } else {
+        setTimer(prev => ({ ...prev, mode: "idle", startedAt: null, idleSince: now, autoStartedPlay: false }));
+        showToast("游玩不足 30 秒，未扣除娱乐时间");
+      }
+      return;
+    }
+
+    const spendMins = clampNumber(Math.max(1, Math.round(elapsedSec / 60)), 1, 1440);
+    const ok = await saveSpendRecord(spendMins, true, timer.autoStartedPlay ? "自动游玩结算，扣除" : "游玩结束，扣除");
+    if (!ok) return;
+
+    const now = Date.now();
+    setNowMs(now);
+    if (nextMode === "activity") {
+      setTimer(prev => ({ ...prev, mode: "activity", startedAt: now, idleSince: now, category: targetCat, autoStartedPlay: false }));
+    } else {
+      setTimer(prev => ({ ...prev, mode: "idle", startedAt: null, idleSince: now, autoStartedPlay: false }));
+    }
+  }
+
+  function discardTimer() {
+    const now = Date.now();
+    setNowMs(now);
+    setTimer(prev => ({ ...prev, mode: "idle", startedAt: null, idleSince: now, autoStartedPlay: false }));
+    showToast("已放弃本次计时");
+  }
+
+  function toggleAutoPlay() {
+    const now = Date.now();
+    setNowMs(now);
+    setTimer(prev => {
+      const nextEnabled = !prev.autoPlayEnabled;
+      return {
+        ...prev,
+        autoPlayEnabled: nextEnabled,
+        idleSince: nextEnabled && prev.mode === "idle" ? now : prev.idleSince,
+      };
+    });
   }
 
   async function deleteItem(item: HistoryItem) {
@@ -385,14 +694,16 @@ export default function Home() {
     showToast("分类已删除");
   }
 
- async function handleLogout() {
-   if (supabase) await supabase.auth.signOut();
-   router.replace("/login");
- }
+  async function handleLogout() {
+    if (supabase) await supabase.auth.signOut();
+    router.replace("/login");
+  }
 
   if (authLoading) return <main className="flex min-h-screen items-center justify-center"><p className="text-slate-400">加载中...</p></main>;
 
   const colorByCat = (name: string) => categories.find(c => c.name === name)?.color || "#0EA5A4";
+  const idleProgressPct = Math.max(0, Math.min(100, (idleRemainingSec / AUTO_PLAY_IDLE_SECONDS) * 100));
+  const projectedPlayBalance = totals.balance - livePlayMinutes;
 
   return (
     <>
@@ -406,7 +717,7 @@ export default function Home() {
       )}
 
       {/* Top bar */}
-      <header className="safe-top fixed left-0 right-0 top-0 z-50 flex items-center justify-between border-b border-line/70 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:px-6">
+      <header className="safe-top fixed left-0 right-0 top-0 z-50 flex items-center justify-between gap-2 border-b border-line/70 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua">
             <Sparkles size={19} />
@@ -415,11 +726,31 @@ export default function Home() {
             <p className="truncate text-sm font-semibold text-slate-100">欢愉值时间银行</p>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
               <span className={`h-1.5 w-1.5 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
-              <span className="truncate">{userEmail}</span>
+              <span className="truncate">{userEmail || "本地模式"}</span>
             </div>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {timerHydrated && timer.mode === "activity" && (
+            <div className="hidden items-center gap-1.5 rounded-lg border border-aqua/35 bg-aqua/10 px-2.5 py-1.5 text-xs font-semibold tabular-nums text-aqua sm:flex">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-aqua" />
+              <span className="max-w-20 truncate">{timer.category}</span>
+              <span>{formatClock(activeElapsedSec)}</span>
+            </div>
+          )}
+          {timerHydrated && timer.mode === "play" && (
+            <div className="hidden items-center gap-1.5 rounded-lg border border-coral/40 bg-coral/15 px-2.5 py-1.5 text-xs font-semibold tabular-nums text-coral sm:flex">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-coral" />
+              <span>{timer.autoStartedPlay ? "自动游玩" : "游玩中"}</span>
+              <span>{formatClock(activeElapsedSec)}</span>
+            </div>
+          )}
+          {timerHydrated && timer.mode === "idle" && timer.autoPlayEnabled && (
+            <div className="hidden items-center gap-1.5 rounded-lg border border-amber/35 bg-amber/10 px-2.5 py-1.5 text-xs font-semibold tabular-nums text-amber sm:flex">
+              <span className="h-2 w-2 rounded-full bg-amber" />
+              <span>待机 {formatClock(idleRemainingSec)}</span>
+            </div>
+          )}
           <button aria-label="管理分类" title="管理分类" onClick={() => setShowCatModal(true)} className="icon-button">
             <Settings size={18} />
           </button>
@@ -467,15 +798,15 @@ export default function Home() {
         {/* ===== Left Column ===== */}
         <section className="flex min-w-0 flex-col gap-4">
           <div className="relative overflow-hidden rounded-lg border border-line bg-ink p-5 text-white shadow-deep sm:p-6">
-            <div className="absolute inset-x-0 top-0 h-px bg-aqua/70" />
+            <div className={`absolute inset-x-0 top-0 h-px ${totals.balance < 0 ? "bg-coral/80" : "bg-aqua/70"}`} />
             <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-sm text-white/65">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  <span className={`h-2 w-2 rounded-full ${totals.balance < 0 ? "bg-coral" : "bg-emerald-400"}`} />
                   <p>当前可用娱乐时间</p>
                 </div>
                 <div className="mt-2 flex items-baseline gap-2">
-                  <span className="min-w-0 text-4xl font-semibold tabular-nums tracking-normal sm:text-5xl">{formatMinutes(totals.balance)}</span>
+                  <span className={`min-w-0 text-4xl font-semibold tabular-nums tracking-normal sm:text-5xl ${totals.balance < 0 ? "text-coral" : ""}`}>{formatMinutes(totals.balance)}</span>
                   <span className="text-sm text-white/45">分钟</span>
                 </div>
               </div>
@@ -491,6 +822,192 @@ export default function Home() {
               <GoalStat label="本月积分" value={monthPoints} gap={targetGap.monthGap} target={targetGap.monthExpected} />
             </div>
           </div>
+
+          {/* ===== Live Supervision Timer Panel ===== */}
+          <Panel
+            title="全程计时器"
+            icon={<Timer size={20} />}
+            rightSlot={
+              <button
+                type="button"
+                role="switch"
+                aria-checked={timer.autoPlayEnabled}
+                onClick={toggleAutoPlay}
+                className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                  timer.autoPlayEnabled
+                    ? "border-amber/40 bg-amber/15 text-amber"
+                    : "border-line bg-elevated text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${timer.autoPlayEnabled ? "bg-amber" : "bg-slate-500"}`} />
+                <span>{timer.autoPlayEnabled ? "空闲1分自动游玩：开" : "自动监督：暂停"}</span>
+              </button>
+            }
+          >
+            {timer.mode === "idle" && (
+              <>
+                {timer.autoPlayEnabled ? (
+                  <div className="rounded-lg border border-amber/30 bg-amber/10 p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-amber">
+                        <ShieldAlert size={16} />
+                        <span>当前无计时，即将自动计入游玩时间</span>
+                      </div>
+                      <span className="text-lg font-bold tabular-nums text-amber">{formatClock(idleRemainingSec)}</span>
+                    </div>
+                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-canvas/80">
+                      <div
+                        className="h-full rounded-full bg-amber transition-all duration-500"
+                        style={{ width: `${idleProgressPct}%` }}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-slate-300">超过 1 分钟未启动任何计时，将自动开始游玩计时并扣减娱乐时间。</p>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-line bg-elevated/70 px-4 py-3 text-xs text-slate-400">
+                    自动监督已暂停（适合睡眠或离席）。重新开启后将恢复空闲 1 分钟自动游玩倒计时。
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={() => startActivityTimer()}
+                    className="flex h-12 items-center justify-center gap-2 rounded-lg border border-aqua/35 bg-aqua px-4 text-sm font-bold text-[#0c1513] transition hover:bg-[#5bd3c8] active:scale-[0.985] disabled:opacity-55"
+                  >
+                    <Play size={16} fill="currentColor" />
+                    <span className="truncate">开始「{selectedCat || categories[0]?.name || "活动"}」计时</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={startPlayTimer}
+                    className="flex h-12 items-center justify-center gap-2 rounded-lg border border-coral/35 bg-coral/15 px-4 text-sm font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.985] disabled:opacity-55"
+                  >
+                    <Gamepad2 size={16} />
+                    <span>开始游玩计时</span>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {timer.mode === "activity" && (
+              <>
+                <div className="rounded-lg border border-aqua/30 bg-aqua/10 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-aqua" />
+                      <span className="rounded-md px-2 py-0.5 text-xs font-semibold" style={{ backgroundColor: colorByCat(timer.category), color: contrastTextColor(colorByCat(timer.category)) }}>
+                        {timer.category}
+                      </span>
+                      <span className="text-xs text-slate-300">活动计时中</span>
+                    </div>
+                    <span className="text-xs text-slate-400">
+                      预计 +{liveActivityPreview.points.toFixed(1)} 积分 · +{formatMinutes(liveActivityPreview.earned)} 分
+                    </span>
+                  </div>
+                  <p className="mt-3 text-center text-4xl font-semibold tabular-nums tracking-wider text-white sm:text-5xl">
+                    {formatClock(activeElapsedSec)}
+                  </p>
+                  <div className="mt-4 rounded-md border border-line/70 bg-canvas/50 px-3 py-2.5">
+                    <div className="mb-1 flex items-center justify-between text-xs">
+                      <span className="text-slate-400">结算专注评分</span>
+                      <span className="font-semibold tabular-nums text-aqua">{focusScore}</span>
+                    </div>
+                    <input className="focus-slider h-7 w-full" type="range" min="0" max="20" value={focusScore} onChange={e => setFocusScore(Number(e.target.value))} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2">
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={() => finishActivityTimer("idle")}
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg bg-aqua px-3 text-sm font-bold text-[#0c1513] transition hover:bg-[#5bd3c8] disabled:opacity-55"
+                  >
+                    <Square size={14} fill="currentColor" />
+                    <span>{saving === "activity" ? "保存中..." : "结束并记录"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={() => finishActivityTimer("play")}
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-coral/35 bg-coral/15 px-3 text-sm font-semibold text-coral transition hover:bg-coral hover:text-white disabled:opacity-55"
+                  >
+                    <Gamepad2 size={15} />
+                    <span>切去游玩</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={discardTimer}
+                    title="放弃本次计时"
+                    aria-label="放弃本次计时"
+                    className="flex h-11 w-11 items-center justify-center rounded-lg border border-line bg-elevated text-slate-400 transition hover:border-slate-500 hover:text-slate-100"
+                  >
+                    <RotateCcw size={16} />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {timer.mode === "play" && (
+              <>
+                <div className="rounded-lg border border-coral/40 bg-coral/10 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-coral" />
+                      <span className="rounded-md bg-coral/20 px-2 py-0.5 text-xs font-semibold text-coral">
+                        {timer.autoStartedPlay ? "空闲超时自动启动" : "手动游玩计时"}
+                      </span>
+                    </div>
+                    <span className="text-xs text-slate-300">
+                      本次约 -{formatMinutes(livePlayMinutes)} 分钟
+                    </span>
+                  </div>
+                  <p className="mt-3 text-center text-4xl font-semibold tabular-nums tracking-wider text-coral sm:text-5xl">
+                    {formatClock(activeElapsedSec)}
+                  </p>
+                  <p className={`mt-2 text-center text-xs tabular-nums ${projectedPlayBalance < 0 ? "text-coral" : "text-slate-300"}`}>
+                    结算后预计可用娱乐时间：{formatMinutes(projectedPlayBalance)} 分钟
+                    {projectedPlayBalance < 0 ? "（已透支，快切回活动赚积分！）" : ""}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2">
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={() => finishPlayTimer("activity")}
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg bg-aqua px-3 text-sm font-bold text-[#0c1513] transition hover:bg-[#5bd3c8] disabled:opacity-55"
+                  >
+                    <Play size={14} fill="currentColor" />
+                    <span className="truncate">切回「{selectedCat || categories[0]?.name || "活动"}」</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={() => finishPlayTimer("idle")}
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-coral/35 bg-coral/15 px-3 text-sm font-semibold text-coral transition hover:bg-coral hover:text-white disabled:opacity-55"
+                  >
+                    <Square size={14} fill="currentColor" />
+                    <span>{saving === "spend" ? "结算中..." : "结束并扣除"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving !== null}
+                    onClick={discardTimer}
+                    title="放弃本次计时（不扣除）"
+                    aria-label="放弃本次计时"
+                    className="flex h-11 w-11 items-center justify-center rounded-lg border border-line bg-elevated text-slate-400 transition hover:border-slate-500 hover:text-slate-100"
+                  >
+                    <RotateCcw size={16} />
+                  </button>
+                </div>
+              </>
+            )}
+          </Panel>
 
           <Panel title="记录活动" icon={<Plus size={20} />}>
             <div className="flex flex-wrap gap-2" role="group" aria-label="活动分类">
@@ -631,12 +1148,15 @@ export default function Home() {
 
 // ===== helper components =====
 
-function Panel({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
+function Panel({ title, icon, rightSlot, children }: { title: string; icon: React.ReactNode; rightSlot?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="rounded-lg border border-line/90 bg-panel p-4 shadow-deep sm:p-5">
-      <div className="mb-5 flex items-center gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-elevated text-aqua">{icon}</div>
-        <h2 className="text-base font-semibold text-slate-100">{title}</h2>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-elevated text-aqua">{icon}</div>
+          <h2 className="text-base font-semibold text-slate-100">{title}</h2>
+        </div>
+        {rightSlot}
       </div>
       <div className="flex flex-col gap-4">{children}</div>
     </section>
