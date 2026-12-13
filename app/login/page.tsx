@@ -66,7 +66,7 @@ export default function LoginPage() {
          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua shadow-soft">
            <Gamepad2 size={26} />
          </div>
-         <h1 className="mt-5 text-3xl font-semibold text-slate-50">欢愉值游戏系统</h1>
+         <h1 className="mt-5 text-3xl font-semibold text-slate-50">人生游戏系统</h1>
          <p className="mt-2 text-sm text-slate-500">专注有回报，快乐有余额</p>
        </div>
  

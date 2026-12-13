@@ -5,3 +5,7 @@ dist
 coverage
 *.log
 .pnpm-store
+.vercel
+.env*
+tsconfig.tsbuildinfo
+.DS_Store

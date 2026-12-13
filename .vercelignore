@@ -2,11 +2,3 @@
 .next
 node_modules
 tsconfig.tsbuildinfo
-
-# Separate projects and local release artifacts in this workspace.
-arbitrage-bot
-auto-arbitrage
-releases
-security-hardening
-spread-alert
-安全工具

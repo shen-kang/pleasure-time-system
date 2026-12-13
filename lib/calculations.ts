@@ -1,9 +1,16 @@
-import { addDays, isAfter, parseISO, startOfDay } from "date-fns";
-import { GoalRewardType } from "@/lib/types";
+import { parseISO } from "date-fns";
+import { GoalRewardType, TimeInterestRatePeriod } from "@/lib/types";
+import { addBusinessDays, endOfBusinessDay, formatBusinessDate, startOfBusinessDay } from "@/lib/timezone";
 
 type PointRecord = { created_at: string; points: number };
 type MinuteRecord = { created_at: string; minutes: number };
+export type QuotaLedgerEvent = {
+  at: string;
+  kind: "activity" | "reward" | "spend";
+  minutes: number;
+};
 const GROWTH_SCORE_POINT_MULTIPLIER = 2;
+export const MAX_TIME_INTEREST_ANNUAL_RATE = 10_000;
 
 export type GoalDefinition = {
   type: GoalRewardType;
@@ -15,11 +22,14 @@ export type GoalDefinition = {
 };
 
 export const GOAL_DEFINITIONS: GoalDefinition[] = [
-  { type: "daily", label: "今日目标", shortLabel: "日", days: 1, targetPoints: 80, bonusRate: 0.25 },
-  { type: "rolling7", label: "近7日目标", shortLabel: "7日", days: 7, targetPoints: 560, bonusRate: 0.2 },
-  { type: "rolling30", label: "近30日目标", shortLabel: "30日", days: 30, targetPoints: 2400, bonusRate: 0.15 },
-  { type: "rolling365", label: "近365日目标", shortLabel: "年", days: 365, targetPoints: 29200, bonusRate: 0.1 },
+  { type: "daily", label: "今日目标", shortLabel: "日", days: 1, targetPoints: 75, bonusRate: 0.25 },
+  { type: "rolling7", label: "近7日目标", shortLabel: "7日", days: 7, targetPoints: 504, bonusRate: 0.2 },
+  { type: "rolling30", label: "近30日目标", shortLabel: "30日", days: 30, targetPoints: 2070, bonusRate: 0.15 },
+  { type: "rolling90", label: "近90日目标", shortLabel: "季", days: 90, targetPoints: 5940, bonusRate: 0.125 },
+  { type: "rolling365", label: "近365日目标", shortLabel: "年", days: 365, targetPoints: 22995, bonusRate: 0.1 },
 ];
+
+const MILLISECONDS_PER_INTEREST_YEAR = 365 * 24 * 60 * 60 * 1000;
 
 export function normalizeRewardRange(minimum: number, maximum: number) {
   const roundedMinimum = Math.round(Math.max(0.1, minimum) * 10) / 10;
@@ -32,11 +42,10 @@ export function normalizeRewardRange(minimum: number, maximum: number) {
 
 export function drawRewardRate(minimum: number, maximum: number, randomValue = Math.random()) {
   const range = normalizeRewardRange(minimum, maximum);
-  const minimumTenths = Math.round(range.minimum * 10);
-  const maximumTenths = Math.round(range.maximum * 10);
-  const stepCount = maximumTenths - minimumTenths + 1;
   const safeRandomValue = Math.min(1 - Number.EPSILON, Math.max(0, randomValue));
-  return (minimumTenths + Math.floor(safeRandomValue * stepCount)) / 10;
+  const bucket = Math.floor(safeRandomValue * 101);
+  const rewardRate = range.minimum + (range.maximum - range.minimum) * bucket / 100;
+  return Number(rewardRate.toFixed(4));
 }
 
 export function calculateActivityRewards(durationSeconds: number, focusScore: number, rewardRate: number) {
@@ -71,7 +80,7 @@ export function calculateLuckIndex(rewardRate: number, minimumRewardRate: number
   const range = normalizeRewardRange(minimumRewardRate, maximumRewardRate);
   const baseline = (range.minimum + range.maximum) / 2;
   const safeRewardRate = Math.max(0, Number.isFinite(rewardRate) ? rewardRate : 0);
-  return baseline > 0 ? safeRewardRate / baseline * 100 : 0;
+  return baseline > 0 ? Number((safeRewardRate / baseline * 100).toFixed(4)) : 0;
 }
 
 export function calculateEntertainmentCharge(
@@ -97,7 +106,7 @@ export function calculateEntertainmentCharge(
   };
 }
 
-export function calculateStoredMinutes(
+export function calculateNetMinutes(
   activityEarnedMinutes: number,
   goalRewardMinutes: number,
   deductedMinutes: number,
@@ -105,12 +114,102 @@ export function calculateStoredMinutes(
   return activityEarnedMinutes + goalRewardMinutes - deductedMinutes;
 }
 
+export function calculateQuotaBalances(
+  events: QuotaLedgerEvent[],
+  ratePeriods: TimeInterestRatePeriod[] = [],
+  now = new Date(),
+) {
+  const priority: Record<QuotaLedgerEvent["kind"], number> = {
+    activity: 0,
+    reward: 1,
+    spend: 2,
+  };
+  const nowMs = now.getTime();
+  const ordered = [
+    ...events.map((event, index) => ({
+      entryType: "ledger" as const,
+      ...event,
+      index,
+      timestamp: parseISO(event.at).getTime(),
+      order: priority[event.kind],
+    })),
+    ...ratePeriods.map((period, index) => ({
+      entryType: "rate" as const,
+      period,
+      index,
+      timestamp: parseISO(period.effective_at).getTime(),
+      order: 3,
+    })),
+  ]
+    .filter(entry => Number.isFinite(entry.timestamp) && entry.timestamp <= nowMs)
+    .filter(entry => entry.entryType === "rate" || Number.isFinite(entry.minutes))
+    .sort((a, b) => a.timestamp - b.timestamp || a.order - b.order || a.index - b.index);
+
+  let balanceMinutes = 0;
+  let principalMinutes = 0;
+  let interestEarnedMinutes = 0;
+  let currentAnnualRate: number | null = null;
+  let previousTimestamp: number | null = null;
+
+  const accrueTo = (timestamp: number) => {
+    if (previousTimestamp === null || timestamp <= previousTimestamp || currentAnnualRate === null || currentAnnualRate <= 0 || balanceMinutes <= 0) {
+      previousTimestamp = timestamp;
+      return;
+    }
+    const elapsedYears = (timestamp - previousTimestamp) / MILLISECONDS_PER_INTEREST_YEAR;
+    const interest = balanceMinutes * (Math.pow(1 + currentAnnualRate / 100, elapsedYears) - 1);
+    balanceMinutes += interest;
+    interestEarnedMinutes += interest;
+    previousTimestamp = timestamp;
+  };
+
+  ordered.forEach(entry => {
+    accrueTo(entry.timestamp);
+    if (entry.entryType === "rate") {
+      const annualRate = Number(entry.period.annual_rate_percent);
+      currentAnnualRate = Number.isFinite(annualRate)
+        ? Math.min(MAX_TIME_INTEREST_ANNUAL_RATE, Math.max(0, annualRate))
+        : 0;
+      return;
+    }
+    const minutes = Math.max(0, Number(entry.minutes));
+    const signedMinutes = entry.kind === "spend" ? -minutes : minutes;
+    balanceMinutes += signedMinutes;
+    principalMinutes += signedMinutes;
+  });
+
+  accrueTo(nowMs);
+  const normalizeZero = (value: number) => Math.abs(value) < 1e-9 ? 0 : value;
+  return {
+    balanceMinutes: normalizeZero(balanceMinutes),
+    totalMinutes: normalizeZero(balanceMinutes),
+    principalMinutes: normalizeZero(principalMinutes),
+    interestEarnedMinutes: normalizeZero(interestEarnedMinutes),
+  };
+}
+
+export function getCurrentTimeInterestAnnualRate(
+  ratePeriods: TimeInterestRatePeriod[],
+  fallbackRate = 0,
+  now = new Date(),
+) {
+  const nowMs = now.getTime();
+  const latestRate = ratePeriods
+    .map(period => ({ rate: Number(period.annual_rate_percent), timestamp: parseISO(period.effective_at).getTime() }))
+    .filter(period => Number.isFinite(period.rate) && Number.isFinite(period.timestamp) && period.timestamp <= nowMs)
+    .sort((a, b) => b.timestamp - a.timestamp)[0]?.rate;
+  const rate = latestRate ?? fallbackRate;
+  return Number.isFinite(rate)
+    ? Math.min(MAX_TIME_INTEREST_ANNUAL_RATE, Math.max(0, rate))
+    : 0;
+}
+
 export function sumRollingPoints(records: PointRecord[], days: number, now = new Date()) {
-  const start = startOfDay(addDays(now, -(days - 1)));
+  const start = addBusinessDays(now, -(days - 1));
   return records
     .filter(record => {
       const createdAt = parseISO(record.created_at);
-      return !isAfter(start, createdAt) && !isAfter(createdAt, now);
+      return createdAt.getTime() >= start.getTime() && createdAt.getTime() <= now.getTime();
     })
     .reduce((total, record) => total + record.points, 0);
 }
@@ -121,17 +220,63 @@ export function sumGoalRoundPoints(
   latestRewardAt?: string,
   now = new Date(),
 ) {
-  const rollingStart = startOfDay(addDays(now, -(days - 1)));
-  const rewardStart = latestRewardAt ? parseISO(latestRewardAt) : null;
-  const start = rewardStart && isAfter(rewardStart, rollingStart) ? rewardStart : rollingStart;
+  return summarizeGoalRoundPoints(records, days, latestRewardAt, now).points;
+}
 
-  return records
+export function summarizeGoalRoundPoints(
+  records: PointRecord[],
+  days: number,
+  latestRewardAt?: string,
+  now = new Date(),
+) {
+  if (days <= 0) {
+    return {
+      points: 0,
+      activeDays: 0,
+      averagePointsPerActiveDay: 0,
+      includesToday: false,
+      completedPoints: 0,
+      completedActiveDays: 0,
+      averagePointsPerCompletedActiveDay: 0,
+    };
+  }
+  const rollingStart = addBusinessDays(now, -(days - 1));
+  const rewardStart = latestRewardAt ? parseISO(latestRewardAt) : null;
+  const start = rewardStart && rewardStart.getTime() > rollingStart.getTime() ? rewardStart : rollingStart;
+  const todayStart = startOfBusinessDay(now);
+
+  const activeDayKeys = new Set<string>();
+  const completedActiveDayKeys = new Set<string>();
+  let completedPoints = 0;
+  const points = records
     .filter(record => {
       const createdAt = parseISO(record.created_at);
-      const startsThisRound = rewardStart ? isAfter(createdAt, start) : !isAfter(start, createdAt);
-      return startsThisRound && !isAfter(createdAt, now);
+      const startsThisRound = rewardStart ? createdAt.getTime() > start.getTime() : createdAt.getTime() >= start.getTime();
+      return startsThisRound && createdAt.getTime() <= now.getTime();
     })
-    .reduce((total, record) => total + Number(record.points), 0);
+    .reduce((total, record) => {
+      const createdAt = parseISO(record.created_at);
+      const recordPoints = Number(record.points);
+      const dateKey = formatBusinessDate(createdAt, "date-key");
+      activeDayKeys.add(dateKey);
+      if (createdAt.getTime() < todayStart.getTime()) {
+        completedActiveDayKeys.add(dateKey);
+        completedPoints += recordPoints;
+      }
+      return total + recordPoints;
+    }, 0);
+
+  const activeDays = activeDayKeys.size;
+  const completedActiveDays = completedActiveDayKeys.size;
+  return {
+    points,
+    activeDays,
+    averagePointsPerActiveDay: activeDays > 0 ? points / activeDays : 0,
+    includesToday: activeDayKeys.has(formatBusinessDate(now, "date-key")),
+    completedPoints,
+    completedActiveDays,
+    averagePointsPerCompletedActiveDay: completedActiveDays > 0 ? completedPoints / completedActiveDays : 0,
+  };
 }
 
 export function calculateGoalBonus(targetPoints: number, bonusRate: number, entertainmentMinutesPerPoint: number) {
@@ -139,6 +284,23 @@ export function calculateGoalBonus(targetPoints: number, bonusRate: number, ente
   return {
     bonusPoints,
     earnedMinutes: bonusPoints * entertainmentMinutesPerPoint,
+  };
+}
+
+export function calculateGoalRequiredDailyPoints(
+  targetPoints: number,
+  currentPoints: number,
+  totalDays: number,
+  recordedDays: number,
+) {
+  const safeTotalDays = Math.max(1, Math.floor(totalDays));
+  const safeRecordedDays = Math.min(safeTotalDays, Math.max(0, Math.floor(recordedDays)));
+  const remainingDays = safeTotalDays - safeRecordedDays;
+  const remainingPoints = Math.max(0, targetPoints - currentPoints);
+  return {
+    remainingDays,
+    remainingPoints,
+    requiredDailyPoints: remainingDays > 0 ? remainingPoints / remainingDays : remainingPoints,
   };
 }
 
@@ -159,12 +321,25 @@ export function calculateGoalBonusRange(
 
 export function calculateRollingEntertainmentAverageHours(records: MinuteRecord[], days: number, now = new Date()) {
   if (days <= 0) return 0;
-  const start = startOfDay(addDays(now, -(days - 1)));
+  const end = endOfBusinessDay(addBusinessDays(now, -1));
+  const start = addBusinessDays(end, -(days - 1));
   const totalMinutes = records
     .filter(record => {
       const createdAt = parseISO(record.created_at);
-      return !isAfter(start, createdAt) && !isAfter(createdAt, now);
+      return createdAt.getTime() >= start.getTime() && createdAt.getTime() <= end.getTime();
     })
     .reduce((total, record) => total + Number(record.minutes), 0);
   return totalMinutes / 60 / days;
+}
+
+export function calculateQuotaSupportDays(
+  balanceMinutes: number,
+  spentMinutes: number,
+  days: number,
+) {
+  if (days <= 0) return null;
+  const averageDailySpentMinutes = Math.max(0, spentMinutes) / days;
+  if (averageDailySpentMinutes <= 0) return null;
+  const usableMinutes = Math.max(0, balanceMinutes);
+  return usableMinutes / averageDailySpentMinutes;
 }

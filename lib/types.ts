@@ -3,15 +3,20 @@
    "#0EA5A4", "#F9735B", "#16A34A", "#2563EB", "#D9467A",
    "#EAB308", "#8B5CF6", "#EC4899", "#14B8A6", "#F59E0B",
    "#6366F1", "#84CC16", "#06B6D4", "#A855F7", "#EF4444",
+   "#0EA5E9", "#EA580C", "#059669", "#4F46E5", "#C026D3",
+   "#64748B", "#D97706", "#BE123C", "#10B981",
  ] as const;
  
  export type UserCategory = {
    id: string;
    name: string;
    color: string;
+   kind?: CategoryKind;
    created_at: string;
    archived_at?: string | null;
  };
+
+ export type CategoryKind = "growth" | "neutral";
  
 export type ActivityRecord = {
    id: string;
@@ -26,6 +31,7 @@ export type ActivityRecord = {
    earned_minutes: number;
    entertainment_minutes_per_point?: number | null;
    duration_seconds?: number | null;
+   record_kind?: CategoryKind;
    created_at: string;
  };
  
@@ -41,7 +47,7 @@ export type EntertainmentSpend = {
    created_at: string;
  };
 
- export type TimerKind = "activity" | "entertainment";
+ export type TimerKind = "activity" | "entertainment" | "neutral";
 
  export type ActiveTimer = {
    id: string;
@@ -51,22 +57,41 @@ export type EntertainmentSpend = {
    started_at: string;
    is_running: boolean;
    created_at: string;
+   session_id?: string;
+   score?: number;
+ };
+
+ export type TimerSyncResult = {
+   timer: ActiveTimer | null;
+   record?: ActivityRecord;
+   spend?: EntertainmentSpend;
+   goal_rewards?: GoalReward[];
  };
 
  export type ThemeMode = "dark" | "light";
 
- export type UserSettings = {
+export type UserSettings = {
    user_id: string;
    entertainment_minutes_per_point: number;
    reward_rate_min: number;
    reward_rate_max: number;
    entertainment_adjustment_percent: number;
+   estimated_growth_points_per_hour?: number;
+   time_interest_annual_rate?: number;
    theme: ThemeMode;
    sound_enabled: boolean;
    updated_at: string;
  };
 
- export type GoalRewardType = "daily" | "rolling7" | "rolling30" | "rolling365";
+ export type TimeInterestRatePeriod = {
+   id: string;
+   user_id?: string;
+   annual_rate_percent: number;
+   effective_at: string;
+   created_at?: string;
+ };
+
+ export type GoalRewardType = "daily" | "rolling7" | "rolling30" | "rolling90" | "rolling365";
 
  export type GoalReward = {
    id: string;

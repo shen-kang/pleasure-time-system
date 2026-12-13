@@ -2,12 +2,12 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "欢愉值游戏系统",
+  title: "人生游戏系统",
   description: "游戏化时间与效率管理系统",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "欢愉值游戏",
+    title: "人生游戏",
     statusBarStyle: "black-translucent"
   }
 };

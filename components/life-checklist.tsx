@@ -1,0 +1,267 @@
+"use client";
+
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, Gamepad2, ListChecks, Loader2, Pencil, Play, Plus, RefreshCw, ShoppingBag, Target, Trash2, Undo2, X, Zap } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { supabase } from "@/lib/supabase";
+import { CHECKLIST_CATEGORIES, checklistGroups, fetchChecklistItems, moveChecklistItemIds, validateChecklistDraft, type ChecklistCategory, type ChecklistDraft, type ChecklistItem } from "@/lib/checklist";
+import { formatBusinessDate } from "@/lib/timezone";
+import type { TimerKind, UserCategory } from "@/lib/types";
+
+const icons = { shopping: ShoppingBag, micro: Zap, focus: Target, joy: Gamepad2 };
+const colors = { shopping: "text-amber", micro: "text-aqua", focus: "text-sky-500", joy: "text-berry" };
+const buttonClass = "flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-elevated hover:text-slate-100 disabled:opacity-40";
+const inputClass = "w-full min-w-0 rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-aqua";
+
+type Props = {
+  userId: string;
+  categories: UserCategory[];
+  timerBusy: boolean;
+  onStart: (kind: TimerKind, category: string | null) => Promise<boolean>;
+};
+
+export function LifeChecklist({ userId, categories, timerBusy, onStart }: Props) {
+  const [items, setItems] = useState<ChecklistItem[]>([]);
+  const [category, setCategory] = useState<ChecklistCategory>(CHECKLIST_CATEGORIES[0].key);
+  const [title, setTitle] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<ChecklistItem | null>(null);
+  const [timing, setTiming] = useState<ChecklistItem | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [sorting, setSorting] = useState(false);
+  const [notice, setNotice] = useState("");
+  const request = useRef(0);
+  const writing = useRef(false);
+  const mounted = useRef(true);
+  const titleInput = useRef<HTMLInputElement>(null);
+
+  const refresh = useCallback(async () => {
+    if (!supabase || writing.current) return;
+    const generation = ++request.current;
+    try {
+      const rows = await fetchChecklistItems(supabase, userId);
+      if (mounted.current && generation === request.current) { setItems(rows); setError(""); }
+    } catch (cause) {
+      if (mounted.current && generation === request.current) setError(cause instanceof Error ? cause.message : "清单同步失败");
+    } finally {
+      if (mounted.current && generation === request.current) setLoading(false);
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    mounted.current = true;
+    void refresh();
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    window.addEventListener("focus", onVisible);
+    window.addEventListener("online", onVisible);
+    window.addEventListener("checklist-restored", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    const interval = window.setInterval(onVisible, 60_000);
+    return () => {
+      mounted.current = false;
+      request.current++;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener("online", onVisible);
+      window.removeEventListener("checklist-restored", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refresh]);
+
+  async function save(item: ChecklistItem | null, changes: Partial<ChecklistDraft & Pick<ChecklistItem, "completed_at" | "deleted_at">>) {
+    if (!supabase || writing.current) return false;
+    writing.current = true;
+    request.current++;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const values = "title" in changes ? { ...changes, ...validateChecklistDraft({ ...item, ...changes } as ChecklistDraft) } : changes;
+      const result = item
+        ? await supabase.from("life_checklist_items").update(values).eq("user_id", userId).eq("id", item.id).eq("updated_at", item.updated_at).select("*").maybeSingle()
+        : await supabase.from("life_checklist_items").insert({ ...validateChecklistDraft(changes as ChecklistDraft), user_id: userId }).select("*").single();
+      if (result.error) throw new Error("保存失败，请检查网络后重试");
+      if (!result.data) throw new Error("这条事项已在其他设备更新，请关闭窗口并刷新清单后重试");
+      if (mounted.current) setItems(current => [result.data as ChecklistItem, ...current.filter(row => row.id !== result.data.id)]);
+      return true;
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : "保存失败");
+      return false;
+    } finally {
+      writing.current = false;
+      if (mounted.current) { setBusy(false); setLoading(false); }
+    }
+  }
+
+  async function add(event: FormEvent) {
+    event.preventDefault();
+    if (!title.trim()) return;
+    if (await save(null, { category, title, next_step: "", notes: "" })) {
+      setTitle(""); setNotice("已添加"); titleInput.current?.focus();
+    }
+  }
+
+  const group = checklistGroups(items, category);
+  const selected = CHECKLIST_CATEGORIES.find(option => option.key === category)!;
+  const Icon = icons[category];
+
+  async function move(item: ChecklistItem, direction: -1 | 1) {
+    if (!supabase || writing.current) return;
+    const orderedIds = moveChecklistItemIds(group.open, item.id, direction);
+    if (!orderedIds) return;
+    writing.current = true;
+    request.current++;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const { data, error: moveError } = await supabase.rpc("reorder_life_checklist", {
+        p_category: category, p_expected_ids: group.open.map(row => row.id), p_ordered_ids: orderedIds,
+      });
+      if (moveError) throw new Error(moveError.message.includes("CHECKLIST_ORDER_CONFLICT")
+        ? "清单已在其他设备更新，请刷新后重新排序"
+        : "排序保存失败，请检查网络后重试");
+      if (!Array.isArray(data)) throw new Error("排序保存失败，请刷新后重试");
+      const rows = data as ChecklistItem[];
+      const changedIds = new Set(rows.map(row => row.id));
+      if (mounted.current) {
+        setItems(current => [...current.filter(row => !changedIds.has(row.id)), ...rows]);
+        setNotice("顺序已保存");
+      }
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : "排序保存失败");
+    } finally {
+      writing.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  function row(item: ChecklistItem, deleted = false, index = -1) {
+    return <li key={item.id} className="flex min-w-0 items-start gap-1 border-b border-line/60 py-2 last:border-0">
+      {deleted ? <span className="flex h-10 w-10 shrink-0 items-center justify-center text-slate-500"><Trash2 size={17} /></span> : (
+        <label className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center">
+          <input type="checkbox" className="peer h-[18px] w-[18px] cursor-pointer accent-aqua" checked={Boolean(item.completed_at)} disabled={busy || sorting}
+            aria-label={`${item.completed_at ? "恢复待办" : "完成"}：${item.title}`}
+            onChange={() => void save(item, { completed_at: item.completed_at ? null : new Date().toISOString() })} />
+        </label>
+      )}
+      <div className="min-w-0 flex-1 py-2">
+        <button type="button" disabled={busy || deleted || sorting} onClick={() => { setError(""); setEditing(item); }}
+          className={`block w-full break-words text-left text-sm leading-6 [overflow-wrap:anywhere] ${item.completed_at ? "text-slate-500 line-through" : "text-slate-100"}`}>{item.title}</button>
+        {item.next_step && !item.completed_at && !deleted && <p className="mt-1 break-words text-xs leading-5 text-slate-500 [overflow-wrap:anywhere]">下一步 · {item.next_step}</p>}
+        {deleted && <p className="mt-1 text-xs text-slate-500">{CHECKLIST_CATEGORIES.find(option => option.key === item.category)?.label}</p>}
+        {item.completed_at && !deleted && <p className="mt-1 text-xs text-slate-500">{formatBusinessDate(item.completed_at, "month-day")} 完成</p>}
+      </div>
+      <div className="flex shrink-0 items-center">
+        {deleted ? <button type="button" className={buttonClass} title="恢复事项" aria-label={`恢复事项：${item.title}`} disabled={busy} onClick={() => void save(item, { deleted_at: null })}><Undo2 size={16} /></button> : sorting && !item.completed_at ? <>
+          <button type="button" className={buttonClass} title="上移" aria-label={`上移：${item.title}`} disabled={busy || index <= 0} onClick={() => void move(item, -1)}><ArrowUp size={17} /></button>
+          <button type="button" className={buttonClass} title="下移" aria-label={`下移：${item.title}`} disabled={busy || index >= group.open.length - 1} onClick={() => void move(item, 1)}><ArrowDown size={17} /></button>
+        </> : <>
+          {!item.completed_at && category !== "shopping" && <button type="button" className={buttonClass} title={timerBusy ? "已有计时进行中" : "开始计时"} aria-label={`开始计时：${item.title}`} disabled={busy || timerBusy} onClick={() => setTiming(item)}><Play size={16} /></button>}
+          <button type="button" className={buttonClass} title="编辑事项" aria-label={`编辑事项：${item.title}`} disabled={busy || sorting} onClick={() => { setError(""); setEditing(item); }}><Pencil size={15} /></button>
+        </>}
+      </div>
+    </li>;
+  }
+
+  return <>
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-elevated text-aqua"><ListChecks size={20} /></span><h2 className="text-base font-semibold text-slate-100">生活清单</h2></div>
+      <div className="flex items-center gap-1">
+        <button type="button" className={`${buttonClass} ${sorting ? "bg-elevated text-aqua" : ""}`} title={sorting ? "完成排序" : "调整顺序"} aria-label="调整顺序" aria-pressed={sorting} disabled={busy || loading || trashOpen || (!sorting && group.open.length < 2)} onClick={() => setSorting(value => !value)}>{sorting ? <Check size={17} /> : <ArrowUpDown size={17} />}</button>
+        <button type="button" className={buttonClass} title="刷新清单" aria-label="刷新清单" disabled={busy || loading} onClick={() => void refresh()}><RefreshCw size={16} /></button>
+        <button type="button" className={`${buttonClass} ${trashOpen ? "bg-elevated text-aqua" : ""}`} title="回收站" aria-label="回收站" aria-pressed={trashOpen} disabled={busy} onClick={() => { setTrashOpen(value => !value); setSorting(false); }}><Trash2 size={16} /></button>
+      </div>
+    </div>
+    <div className="mt-4 grid grid-cols-2 gap-1 rounded-lg bg-elevated p-1 sm:grid-cols-4" role="tablist" aria-label="生活清单分类">
+      {CHECKLIST_CATEGORIES.map((option, index) => {
+        const CategoryIcon = icons[option.key];
+        const count = items.filter(item => item.category === option.key && !item.completed_at && !item.deleted_at).length;
+        return <button type="button" key={option.key} id={`checklist-tab-${option.key}`} role="tab" aria-selected={category === option.key && !trashOpen} aria-controls="checklist-content"
+          tabIndex={category === option.key ? 0 : -1}
+          onKeyDown={event => {
+            const next = event.key === "ArrowRight" ? (index + 1) % 4 : event.key === "ArrowLeft" ? (index + 3) % 4 : event.key === "Home" ? 0 : event.key === "End" ? 3 : -1;
+            if (next < 0) return;
+            event.preventDefault(); setCategory(CHECKLIST_CATEGORIES[next].key); setTrashOpen(false); setSorting(false);
+            document.getElementById(`checklist-tab-${CHECKLIST_CATEGORIES[next].key}`)?.focus();
+          }}
+          onClick={() => { setCategory(option.key); setTrashOpen(false); setNotice(""); setSorting(false); }}
+          className={`flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold ${category === option.key && !trashOpen ? "bg-panel text-slate-100 shadow-soft" : "text-slate-500 hover:text-slate-200"}`}>
+          <CategoryIcon size={15} className={`shrink-0 ${colors[option.key]}`} /><span>{option.label}</span><span className="text-[11px] tabular-nums text-slate-500">{count}</span>
+        </button>;
+      })}
+    </div>
+    <div id="checklist-content" role={trashOpen ? "region" : "tabpanel"} aria-label={trashOpen ? "回收站" : selected.label} className="mt-4">
+      {!trashOpen && <form onSubmit={add} className="flex gap-2">
+        <input ref={titleInput} value={title} onChange={event => setTitle(event.target.value)} maxLength={200} aria-label={`新增${selected.label}`} placeholder={selected.placeholder} className={inputClass} disabled={busy || loading || sorting} />
+        <button type="submit" disabled={busy || loading || sorting || !title.trim()} title="添加事项" aria-label="添加事项" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-aqua text-ink disabled:opacity-40">{busy ? <Loader2 size={18} className="animate-spin" /> : <Plus size={20} />}</button>
+      </form>}
+      {error && <p role="alert" className="mt-3 text-sm text-coral">{error}</p>}
+      <span role="status" className="sr-only">{notice}</span>
+      {loading ? <p className="flex min-h-28 items-center justify-center gap-2 text-sm text-slate-500"><Loader2 size={17} className="animate-spin" />正在同步清单</p> : trashOpen ? <>
+        <h3 className="mb-2 text-sm font-semibold text-slate-300">回收站 · {group.deleted.length}</h3>
+        {group.deleted.length ? <ul>{group.deleted.map(item => row(item, true))}</ul> : <p className="py-10 text-center text-sm text-slate-500">回收站为空</p>}
+      </> : <>
+        {group.open.length ? <ul className="mt-3">{group.open.map((item, index) => row(item, false, index))}</ul> : !error && <div className="flex min-h-32 flex-col items-center justify-center gap-2 text-slate-500"><Icon size={25} strokeWidth={1.5} className={colors[category]} /><p className="text-sm">{group.completed.length ? "当前事项已完成" : "这里还没有事项"}</p></div>}
+        {group.completed.length > 0 && <details key={category} className="mt-3 border-t border-line pt-3"><summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-semibold text-slate-500"><ChevronDown size={15} />已完成 · {group.completed.length}</summary><ul className="mt-2">{group.completed.map(item => row(item))}</ul></details>}
+      </>}
+    </div>
+    {editing && <ChecklistEditor item={editing} busy={busy} error={error} onClose={() => { setEditing(null); setError(""); }} onSave={async draft => {
+      if (await save(editing, draft)) { setCategory(draft.category); setEditing(null); }
+    }} onDelete={async () => {
+      if (await save(editing, { deleted_at: new Date().toISOString() })) { setEditing(null); setNotice("已移入回收站"); }
+    }} />}
+    {timing && <TimerPicker item={timing} categories={categories} disabled={timerBusy} onClose={() => setTiming(null)} onStart={onStart} />}
+  </>;
+}
+
+function ChecklistDialog({ title, busy = false, onClose, children }: { title: string; busy?: boolean; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
+  return <dialog ref={ref} aria-label={title} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+    className="m-auto max-h-[85dvh] w-[calc(100%_-_2rem)] max-w-md overflow-y-auto rounded-lg border border-line bg-panel p-5 text-slate-100 shadow-deep backdrop:bg-black/50">
+    <div className="mb-4 flex items-center justify-between gap-3"><h3 className="text-base font-semibold">{title}</h3><button type="button" className={buttonClass} disabled={busy} title="关闭" aria-label="关闭清单窗口" onClick={onClose}><X size={18} /></button></div>
+    {children}
+  </dialog>;
+}
+
+function ChecklistEditor({ item, busy, error, onClose, onSave, onDelete }: { item: ChecklistItem; busy: boolean; error: string; onClose: () => void; onSave: (draft: ChecklistDraft) => Promise<void>; onDelete: () => Promise<void> }) {
+  const [draft, setDraft] = useState<ChecklistDraft>({ title: item.title, category: item.category, next_step: item.next_step, notes: item.notes });
+  return <ChecklistDialog title="编辑事项" busy={busy} onClose={onClose}>
+    <form onSubmit={event => { event.preventDefault(); void onSave(draft); }} className="space-y-4">
+      <label className="block space-y-2 text-xs text-slate-400"><span>事项</span><input autoFocus required maxLength={200} className={inputClass} value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
+      <label className="block space-y-2 text-xs text-slate-400"><span>分类</span><select className={inputClass} value={draft.category} onChange={event => setDraft({ ...draft, category: event.target.value as ChecklistCategory })}>{CHECKLIST_CATEGORIES.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
+      <label className="block space-y-2 text-xs text-slate-400"><span>下一步（选填）</span><input maxLength={500} className={inputClass} value={draft.next_step} onChange={event => setDraft({ ...draft, next_step: event.target.value })} /></label>
+      <label className="block space-y-2 text-xs text-slate-400"><span>备注（选填）</span><textarea rows={3} maxLength={2000} className={`${inputClass} resize-y`} value={draft.notes} onChange={event => setDraft({ ...draft, notes: event.target.value })} /></label>
+      {error && <p role="alert" className="text-sm text-coral">{error}</p>}
+      <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
+        <button type="button" className={buttonClass} title="移入回收站" aria-label="移入回收站" disabled={busy} onClick={() => void onDelete()}><Trash2 size={18} /></button>
+        <button type="submit" disabled={busy || !draft.title.trim()} className="flex h-11 items-center gap-2 rounded-lg bg-aqua px-5 text-sm font-semibold text-ink disabled:opacity-40">{busy ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} />}保存</button>
+      </div>
+    </form>
+  </ChecklistDialog>;
+}
+
+function TimerPicker({ item, categories, disabled, onClose, onStart }: { item: ChecklistItem; categories: UserCategory[]; disabled: boolean; onClose: () => void; onStart: Props["onStart"] }) {
+  const [selection, setSelection] = useState(item.category === "joy" ? "entertainment" : categories[0]?.id || "");
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
+  return <ChecklistDialog title="开始计时" busy={starting} onClose={onClose}>
+    <p className="mb-4 break-words text-sm text-slate-300 [overflow-wrap:anywhere]">{item.title}</p>
+    <form className="space-y-4" onSubmit={async event => {
+      event.preventDefault();
+      if (starting) return;
+      setStarting(true); setError("");
+      try {
+        const category = categories.find(option => option.id === selection);
+        if (await onStart(selection === "entertainment" ? "entertainment" : "activity", category?.name || null)) onClose();
+        else setError("未能开始计时，请检查网络、时间余额或当前计时状态");
+      } catch {
+        setError("开始计时失败，请稍后重试");
+      } finally { setStarting(false); }
+    }}>
+      <label className="block space-y-2 text-xs text-slate-400"><span>计时项目</span><select required className={inputClass} value={selection} onChange={event => setSelection(event.target.value)}>
+        <option disabled value="">选择项目</option>{categories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}<option value="entertainment">游玩</option>
+      </select></label>
+      {error && <p role="alert" className="text-sm text-coral">{error}</p>}
+      <button type="submit" disabled={starting || disabled || !selection} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-aqua text-sm font-semibold text-ink disabled:opacity-40"><Play size={16} />{starting ? "正在开始…" : disabled ? "已有计时进行中" : "开始"}</button>
+    </form>
+  </ChecklistDialog>;
+}

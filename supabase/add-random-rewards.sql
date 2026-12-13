@@ -2,7 +2,11 @@
 -- Run once in the Supabase SQL Editor immediately before deploying the matching UI.
 
 alter table public.activity_records
-  add column if not exists entertainment_minutes_per_point numeric(8, 2);
+  add column if not exists entertainment_minutes_per_point numeric(10, 4);
+
+alter table public.activity_records
+  alter column entertainment_minutes_per_point type numeric(10, 4)
+  using entertainment_minutes_per_point::numeric;
 
 update public.activity_records
    set entertainment_minutes_per_point = case
@@ -55,7 +59,7 @@ declare
   v_today date := (v_now at time zone 'Asia/Shanghai')::date;
   v_reward_rate_min numeric(8, 1);
   v_reward_rate_max numeric(8, 1);
-  v_reward_rate numeric(8, 1);
+  v_reward_rate numeric(10, 4);
   v_current_points numeric(12, 4);
   v_last_awarded_at timestamptz;
   v_window_started_at timestamptz;
@@ -82,10 +86,10 @@ begin
   for v_goal in
     select *
       from (values
-        ('daily'::text, 1, 80::numeric, 0.25::numeric),
-        ('rolling7'::text, 7, 560::numeric, 0.20::numeric),
-        ('rolling30'::text, 30, 2400::numeric, 0.15::numeric),
-        ('rolling365'::text, 365, 29200::numeric, 0.10::numeric)
+        ('daily'::text, 1, 75::numeric, 0.25::numeric),
+        ('rolling7'::text, 7, 511::numeric, 0.20::numeric),
+        ('rolling30'::text, 30, 2130::numeric, 0.15::numeric),
+        ('rolling365'::text, 365, 25185::numeric, 0.10::numeric)
       ) as goals(reward_type, window_days, target_points, bonus_rate)
   loop
     select max(rewards.awarded_at)
@@ -119,12 +123,16 @@ begin
 
       v_can_claim := true;
       v_period_key := v_goal.reward_type || '-'
-        || pg_catalog.to_char(v_now at time zone 'UTC', 'YYYYMMDDHH24MISSUS');
+        || pg_catalog.to_char(v_now at time zone 'Asia/Shanghai', 'YYYYMMDDHH24MISSUS');
     end if;
 
     if v_current_points >= v_goal.target_points and v_can_claim then
-      v_reward_rate := v_reward_rate_min
-        + floor(pg_catalog.random() * (((v_reward_rate_max - v_reward_rate_min) * 10)::integer + 1))::integer / 10.0;
+      v_reward_rate := round(
+        v_reward_rate_min
+          + (v_reward_rate_max - v_reward_rate_min)
+          * floor(pg_catalog.random() * 101)::integer / 100.0,
+        4
+      );
 
       return query
       insert into public.goal_rewards (
