@@ -4,7 +4,7 @@ import { parseISO } from "date-fns";
 import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
 import { checklistRestoreRows, fetchChecklistItems } from "@/lib/checklist";
-import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldCheck, Sparkles, Sun, Trash2, TreePine, TrendingUp, Undo2, Upload, Volume2, VolumeX, Wallet, X } from "lucide-react";
+import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Trash2, TreePine, TrendingUp, Undo2, Upload, Volume2, VolumeX, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -12,6 +12,7 @@ import type { TooltipProps } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, MAX_TIME_INTEREST_ANNUAL_RATE, summarizeGoalRoundPoints } from "@/lib/calculations";
+import { DEFAULT_IDLE_AUTO_PLAY_SECONDS, evaluateIdleSupervision, formatCountdownSeconds, formatIdleThresholdLabel, MAX_IDLE_AUTO_PLAY_SECONDS, MIN_IDLE_AUTO_PLAY_SECONDS, normalizeIdleThresholdSeconds, resolveIdleSince } from "@/lib/idle-supervision";
 import { isTimerRolloverDue } from "@/lib/timer-rollover";
 import { backupRecordCount, createPleasureBackup, parsePleasureBackup, type PleasureBackup } from "@/lib/backup";
 import { buildPeriodReview, completedAnalyticsRange, type PeriodReview } from "@/lib/review";
@@ -39,6 +40,10 @@ const soundStorageKey = "pleasure-sounds-enabled";
 const themeStorageKey = "pleasure-theme";
 const growthPointsPerHourStorageKey = "pleasure-growth-points-per-hour";
 const timeInterestRateStoragePrefix = "pleasure-time-interest-rates-";
+const idleSupervisionEnabledStoragePrefix = "pleasure-idle-supervision-enabled-";
+const idleThresholdSecondsStoragePrefix = "pleasure-idle-threshold-seconds-";
+const idleSinceStoragePrefix = "pleasure-idle-since-";
+const autoPlaySessionStoragePrefix = "pleasure-auto-play-session-";
 const chartTooltipStyle = {
   backgroundColor: "rgb(var(--panel-rgb))",
   border: "1px solid rgb(var(--line-rgb))",
@@ -534,6 +539,12 @@ export default function Home() {
   const [backupPreview, setBackupPreview] = useState<PleasureBackup | null>(null);
   const [backupError, setBackupError] = useState("");
   const [backupBusy, setBackupBusy] = useState<"export" | "restore" | null>(null);
+  const [initialSyncDone, setInitialSyncDone] = useState(false);
+  const [idleSupervisionEnabled, setIdleSupervisionEnabled] = useState(true);
+  const [idleThresholdSeconds, setIdleThresholdSeconds] = useState(DEFAULT_IDLE_AUTO_PLAY_SECONDS);
+  const [idleThresholdMinutesInput, setIdleThresholdMinutesInput] = useState(String(DEFAULT_IDLE_AUTO_PLAY_SECONDS / 60));
+  const [idleSince, setIdleSince] = useState<number | null>(null);
+  const [autoStartedPlaySessionId, setAutoStartedPlaySessionId] = useState<string | null>(null);
   const goalClaimInFlight = useRef(false);
   const revealTimeoutRef = useRef<number | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
@@ -543,6 +554,9 @@ export default function Home() {
   const timerScoreQueueRef = useRef<Promise<void>>(Promise.resolve());
   const refreshTimerDataRef = useRef<(() => Promise<void>) | null>(null);
   const lastRolloverRefreshRef = useRef(0);
+  const lastAutoStartAttemptRef = useRef(0);
+  const autoStartInFlightRef = useRef(false);
+  const previousActiveTimerRef = useRef<ActiveTimer | null>(null);
   const growthCategories = useMemo(() => categories.filter(category => category.kind !== "neutral"), [categories]);
   const neutralCategories = useMemo(() => categories.filter(category => category.kind === "neutral"), [categories]);
 
@@ -595,13 +609,41 @@ export default function Home() {
   }, [theme]);
 
   useEffect(() => {
-    setTimerNow(Date.now());
-    const interval = window.setInterval(
-      () => setTimerNow(Date.now()),
-      activeTimer && timerAction !== "finishing" ? 1000 : 60_000,
+    const scope = userId || "local";
+    const storedEnabled = readLocal<unknown>(idleSupervisionEnabledStoragePrefix + scope, true);
+    const enabled = typeof storedEnabled === "boolean" ? storedEnabled : true;
+    const storedThreshold = normalizeIdleThresholdSeconds(
+      readLocal<unknown>(idleThresholdSecondsStoragePrefix + scope, DEFAULT_IDLE_AUTO_PLAY_SECONDS),
     );
-    return () => window.clearInterval(interval);
-  }, [activeTimer, timerAction]);
+    const storedAutoSession = readLocal<unknown>(autoPlaySessionStoragePrefix + scope, null);
+    setIdleSupervisionEnabled(enabled);
+    setIdleThresholdSeconds(storedThreshold);
+    setIdleThresholdMinutesInput(String(Number((storedThreshold / 60).toFixed(1))));
+    setAutoStartedPlaySessionId(typeof storedAutoSession === "string" && storedAutoSession ? storedAutoSession : null);
+    setInitialSyncDone(false);
+    setIdleSince(null);
+    previousActiveTimerRef.current = null;
+  }, [userId]);
+
+  useEffect(() => {
+    const shouldTickFast = Boolean(
+      (activeTimer && timerAction !== "finishing")
+      || (idleSupervisionEnabled && initialSyncDone && !activeTimer && !timerAction && timerSchemaReady),
+    );
+    const updateNow = () => setTimerNow(Date.now());
+    updateNow();
+    const interval = window.setInterval(updateNow, shouldTickFast ? 1000 : 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") updateNow();
+    };
+    window.addEventListener("focus", updateNow);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", updateNow);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [activeTimer, idleSupervisionEnabled, initialSyncDone, timerAction, timerSchemaReady]);
 
   useEffect(() => () => {
     if (revealTimeoutRef.current !== null) window.clearTimeout(revealTimeoutRef.current);
@@ -641,7 +683,10 @@ export default function Home() {
     const gk = goalRewardStoragePrefix + (userId || "local");
     setRecords(readLocal(rk, [])); setSpends(readLocal(sk, [])); setGoalRewards(readLocal(gk, []));
    const recClient = supabase;
-   if (!recClient || !userId) return;
+   if (!recClient || !userId) {
+     setInitialSyncDone(true);
+     return;
+   }
    setSyncState("cloud");
    const uid = userId;
    let disposed = false;
@@ -691,8 +736,12 @@ export default function Home() {
           if (timer?.kind === "entertainment" && timer.score != null) setEntertainmentScore(Number(timer.score));
         }
         setTimerSchemaReady(true);
+        setInitialSyncDone(true);
       }
-      else if (timerError.code === "42P01" || timerError.message.toLowerCase().includes("active_timers")) setTimerSchemaReady(false);
+      else if (timerError.code === "42P01" || timerError.message.toLowerCase().includes("active_timers")) {
+        setTimerSchemaReady(false);
+        setInitialSyncDone(true);
+      }
       if (cd) {
         const loadedCategories = (cd as UserCategory[]).map(category => ({ ...category, kind: category.kind || "growth" as const }));
         if (categoryKindError) {
@@ -894,6 +943,93 @@ export default function Home() {
   );
 
   const liveElapsedSeconds = activeTimer ? elapsedSeconds(activeTimer.started_at, timerNow) : 0;
+  const latestCompletedAtMs = useMemo(() => {
+    let latest = 0;
+    for (const record of records) {
+      const ts = Date.parse(record.created_at);
+      if (Number.isFinite(ts) && ts > latest) latest = ts;
+    }
+    for (const spend of spends) {
+      const ts = Date.parse(spend.created_at);
+      if (Number.isFinite(ts) && ts > latest) latest = ts;
+    }
+    return latest > 0 ? latest : null;
+  }, [records, spends]);
+  const idleSupervision = useMemo(
+    () => evaluateIdleSupervision({
+      enabled: idleSupervisionEnabled && initialSyncDone && timerSchemaReady,
+      hasActiveTimer: activeTimer !== null,
+      idleSince,
+      thresholdSeconds: idleThresholdSeconds,
+      now: timerNow,
+    }),
+    [activeTimer, idleSince, idleSupervisionEnabled, idleThresholdSeconds, initialSyncDone, timerNow, timerSchemaReady],
+  );
+  const isAutoStartedPlay = useMemo(() => {
+    if (activeTimer?.kind !== "entertainment" || !autoStartedPlaySessionId) return false;
+    return activeTimer.session_id === autoStartedPlaySessionId || activeTimer.id === autoStartedPlaySessionId;
+  }, [activeTimer, autoStartedPlaySessionId]);
+
+  useEffect(() => {
+    if (!initialSyncDone || !timerSchemaReady) return;
+    const scope = userId || "local";
+    const idleKey = idleSinceStoragePrefix + scope;
+    const autoSessionKey = autoPlaySessionStoragePrefix + scope;
+
+    if (activeTimer !== null) {
+      lastAutoStartAttemptRef.current = 0;
+      setIdleSince(null);
+      if (typeof window !== "undefined") window.localStorage.removeItem(idleKey);
+      previousActiveTimerRef.current = activeTimer;
+      return;
+    }
+
+    const prevTimer = previousActiveTimerRef.current;
+    if (prevTimer !== null) {
+      const now = Date.now();
+      setIdleSince(now);
+      writeLocal(idleKey, now);
+      if (
+        autoStartedPlaySessionId
+        && (prevTimer.session_id === autoStartedPlaySessionId || prevTimer.id === autoStartedPlaySessionId)
+      ) {
+        setAutoStartedPlaySessionId(null);
+        if (typeof window !== "undefined") window.localStorage.removeItem(autoSessionKey);
+      }
+      previousActiveTimerRef.current = null;
+      return;
+    }
+
+    if (idleSince === null) {
+      const storedRaw = readLocal<unknown>(idleKey, null);
+      const storedIdleSince = typeof storedRaw === "number" && Number.isFinite(storedRaw) ? storedRaw : null;
+      const resolved = resolveIdleSince({
+        hasActiveTimer: false,
+        storedIdleSince,
+        latestCompletedAtMs,
+        now: Date.now(),
+      });
+      setIdleSince(resolved);
+      if (resolved !== null) writeLocal(idleKey, resolved);
+    }
+    previousActiveTimerRef.current = null;
+  }, [activeTimer, autoStartedPlaySessionId, idleSince, initialSyncDone, latestCompletedAtMs, timerSchemaReady, userId]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (activeTimer) {
+      const label = activeTimer.kind === "entertainment"
+        ? isAutoStartedPlay ? "自动游玩" : "游玩"
+        : activeTimer.category || (activeTimer.kind === "neutral" ? "中性" : "成长");
+      document.title = `[${label} ${formatElapsed(liveElapsedSeconds)}] 人生游戏系统`;
+      return;
+    }
+    if (idleSupervision.status === "counting") {
+      document.title = `[待机 ${formatCountdownSeconds(idleSupervision.remainingSeconds)}] 人生游戏系统`;
+      return;
+    }
+    document.title = "人生游戏系统";
+  }, [activeTimer, idleSupervision.remainingSeconds, idleSupervision.status, isAutoStartedPlay, liveElapsedSeconds]);
   const timerPreview = useMemo(() => {
     const result = calculateActivityRewardRange(liveElapsedSeconds, focusScore, rewardRateMin, rewardRateMax);
     return {
@@ -1225,23 +1361,38 @@ export default function Home() {
     setActiveTimer((data as ActiveTimer | null) ?? null);
   }
 
-  async function startTimer(kind: TimerKind, category: string | null = null, withCue = true) {
+  async function startTimer(
+    kind: TimerKind,
+    category: string | null = null,
+    withCue = true,
+    options?: { startedAt?: string; autoTriggered?: boolean },
+  ) {
     if (timerAction || saving) return;
+    const autoTriggered = Boolean(options?.autoTriggered);
     if (activeTimer) {
-      showToast(activeTimer.kind === "entertainment" ? "游玩正在计时" : `${activeTimer.category}正在计时`, "error");
+      if (!autoTriggered) {
+        showToast(activeTimer.kind === "entertainment" ? "游玩正在计时" : `${activeTimer.category}正在计时`, "error");
+      }
       return;
     }
-    if (!supabase || !userId) { showToast("云端连接不可用，无法开始计时", "error"); return; }
-    if (!timerSchemaReady) { showToast("请先完成计时功能的数据库升级", "error"); return; }
+    if (!supabase || !userId) {
+      if (!autoTriggered) showToast("云端连接不可用，无法开始计时", "error");
+      return;
+    }
+    if (!timerSchemaReady) {
+      if (!autoTriggered) showToast("请先完成计时功能的数据库升级", "error");
+      return;
+    }
     if ((kind === "activity" || kind === "neutral") && !category) { showToast("请先选择项目", "error"); return; }
     if (kind === "neutral" && !neutralSchemaReady) { showToast("请先完成中性时间数据库升级", "error"); return; }
-    if (kind === "entertainment" && totals.balance <= 0) { showToast("当前没有可用游玩时间", "error"); return; }
+    if (kind === "entertainment" && !autoTriggered && totals.balance <= 0) { showToast("当前没有可用游玩时间", "error"); return; }
 
-    const now = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const startedAtIso = options?.startedAt || nowIso;
     const item: ActiveTimer = {
       id: crypto.randomUUID(), user_id: userId, kind,
       category: kind === "activity" || kind === "neutral" ? category : null,
-      started_at: now, is_running: true, created_at: now,
+      started_at: startedAtIso, is_running: true, created_at: nowIso,
       score: kind === "activity" ? focusScore : kind === "entertainment" ? entertainmentScore : 0,
     };
     item.session_id = item.id;
@@ -1249,13 +1400,15 @@ export default function Home() {
     setTimerAction("starting");
     timerMutationsRef.current += 1;
     timerMutationVersionRef.current += 1;
+    const scope = userId || "local";
+    const autoSessionKey = autoPlaySessionStoragePrefix + scope;
     try {
       await supabase.from("active_timers").delete().eq("user_id", userId).eq("is_running", false);
       const { data, error } = await supabase.from("active_timers").insert(item).select("*").single();
       if (error) {
         if (error.code === "23505") {
           await loadExistingTimer();
-          showToast("另一台设备已有计时任务", "error");
+          if (!autoTriggered) showToast("另一台设备已有计时任务", "error");
         } else {
           if (error.code === "42P01" || error.message.toLowerCase().includes("active_timers")) setTimerSchemaReady(false);
           if (kind === "neutral" && error.code === "23514") setNeutralSchemaReady(false);
@@ -1263,12 +1416,22 @@ export default function Home() {
         }
         return;
       }
-      setActiveTimer(data as ActiveTimer);
+      const inserted = data as ActiveTimer;
+      setActiveTimer(inserted);
       setTimerNow(Date.now());
-      showToast(kind === "entertainment" ? "游玩已开始" : `${category}开始计时`);
+      if (autoTriggered && kind === "entertainment") {
+        const sessionKey = inserted.session_id || inserted.id;
+        setAutoStartedPlaySessionId(sessionKey);
+        writeLocal(autoSessionKey, sessionKey);
+        showToast(`超过 ${formatIdleThresholdLabel(idleThresholdSeconds)} 未计时，已自动启动游玩计时`, "error");
+      } else {
+        setAutoStartedPlaySessionId(null);
+        if (typeof window !== "undefined") window.localStorage.removeItem(autoSessionKey);
+        showToast(kind === "entertainment" ? "游玩已开始" : `${category}开始计时`);
+      }
       return true;
     } catch {
-      showToast("网络连接失败，计时尚未开始", "error");
+      if (!autoTriggered) showToast("网络连接失败，计时尚未开始", "error");
     } finally {
       timerMutationsRef.current -= 1;
       timerMutationVersionRef.current += 1;
@@ -1388,6 +1551,66 @@ export default function Home() {
   async function finishActivityTimer() { await finishTimer("activity"); }
   async function finishNeutralTimer() { await finishTimer("neutral"); }
   async function finishEntertainmentTimer() { await finishTimer("entertainment"); }
+
+  function handleIdleSupervisionToggle(nextEnabled: boolean) {
+    const scope = userId || "local";
+    setIdleSupervisionEnabled(nextEnabled);
+    writeLocal(idleSupervisionEnabledStoragePrefix + scope, nextEnabled);
+    if (nextEnabled && !activeTimer) {
+      const now = Date.now();
+      setIdleSince(now);
+      writeLocal(idleSinceStoragePrefix + scope, now);
+      setTimerNow(now);
+      showToast(`已开启闲置督促（${formatIdleThresholdLabel(idleThresholdSeconds)}未计时自动游玩）`);
+    } else if (!nextEnabled) {
+      showToast("已暂停闲置自动游玩督促");
+    }
+  }
+
+  function saveIdleThresholdMinutes() {
+    const minutes = Number(idleThresholdMinutesInput);
+    if (!Number.isFinite(minutes) || minutes < MIN_IDLE_AUTO_PLAY_SECONDS / 60 || minutes > MAX_IDLE_AUTO_PLAY_SECONDS / 60) {
+      showToast("闲置触发时长需在 0.5 到 60 分钟之间", "error");
+      return;
+    }
+    const nextSeconds = normalizeIdleThresholdSeconds(minutes * 60);
+    const displayMinutes = Number((nextSeconds / 60).toFixed(1));
+    const scope = userId || "local";
+    setIdleThresholdSeconds(nextSeconds);
+    setIdleThresholdMinutesInput(String(displayMinutes));
+    writeLocal(idleThresholdSecondsStoragePrefix + scope, nextSeconds);
+    if (idleSupervisionEnabled && !activeTimer) {
+      const now = Date.now();
+      setIdleSince(now);
+      writeLocal(idleSinceStoragePrefix + scope, now);
+      setTimerNow(now);
+    }
+    showToast(`闲置自动游玩触发时长已设为 ${formatIdleThresholdLabel(nextSeconds)}`);
+  }
+
+  useEffect(() => {
+    if (
+      !initialSyncDone
+      || !timerSchemaReady
+      || !supabase
+      || !userId
+      || timerAction
+      || saving
+      || autoStartInFlightRef.current
+      || idleSupervision.status !== "due"
+      || idleSupervision.autoStartAtMs === null
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastAutoStartAttemptRef.current < 15_000) return;
+    lastAutoStartAttemptRef.current = now;
+    autoStartInFlightRef.current = true;
+    const autoStartAtIso = new Date(idleSupervision.autoStartAtMs).toISOString();
+    void startTimer("entertainment", null, true, { startedAt: autoStartAtIso, autoTriggered: true }).finally(() => {
+      autoStartInFlightRef.current = false;
+    });
+  }, [idleSupervision.autoStartAtMs, idleSupervision.status, initialSyncDone, saving, timerAction, timerSchemaReady, userId]);
 
   async function persistSettings(
     nextMinimum: number,
@@ -2223,6 +2446,33 @@ export default function Home() {
               {!timeInterestSchemaReady && <p className="mt-2 text-[11px] leading-5 text-slate-600">数据库升级前，利率和起算时间仅保存在当前设备。</p>}
               <button disabled={savingSettings} onClick={saveTimeInterestAnnualRate} className="mt-3 h-12 w-full rounded-lg border border-emerald-400/30 bg-emerald-400/10 text-sm font-bold text-emerald-400 transition hover:bg-emerald-400 hover:text-ink disabled:opacity-50">{savingSettings ? "正在保存" : "保存时间利率"}</button>
             </section>
+
+            <section className="mt-5 border-t border-line pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert size={17} className="text-amber-400" />
+                  <p className="text-sm font-semibold text-slate-300">闲置自动游玩</p>
+                </div>
+                <button
+                  role="switch"
+                  aria-checked={idleSupervisionEnabled}
+                  aria-label="闲置自动游玩开关"
+                  onClick={() => handleIdleSupervisionToggle(!idleSupervisionEnabled)}
+                  className={`relative h-7 w-12 shrink-0 rounded-full transition ${idleSupervisionEnabled ? "bg-amber-400" : "bg-line"}`}
+                >
+                  <span className={`absolute top-1 h-5 w-5 rounded-full bg-ink shadow-sm transition-all ${idleSupervisionEnabled ? "left-6" : "left-1"}`} />
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs leading-5 text-slate-500">无任何计时超过设定时长将自动启动游玩计时，即使余额不足也会照常记录。</p>
+              <label className="mt-3 block">
+                <span className="mb-1.5 block text-xs text-slate-500">触发时长</span>
+                <div className="relative">
+                  <input aria-label="闲置触发时长" type="number" inputMode="decimal" min="0.5" max="60" step="0.5" value={idleThresholdMinutesInput} onChange={event => setIdleThresholdMinutesInput(event.target.value)} className="h-12 w-full rounded-lg border border-line bg-canvas px-3 pr-14 text-lg font-semibold tabular-nums text-slate-100 outline-none focus:border-amber-400" />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">分钟</span>
+                </div>
+              </label>
+              <button onClick={saveIdleThresholdMinutes} className="mt-3 h-12 w-full rounded-lg border border-amber-400/30 bg-amber-400/10 text-sm font-bold text-amber-400 transition hover:bg-amber-400 hover:text-ink">保存闲置规则</button>
+            </section>
             </>}
 
             {settingsTab === "categories" && <>
@@ -2298,6 +2548,69 @@ export default function Home() {
 
         {/* ===== Left Column ===== */}
         <section className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
+          {!activeTimer && initialSyncDone && timerSchemaReady && (
+            <div className="order-first lg:order-first">
+              {idleSupervisionEnabled ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`rounded-xl border px-4 py-3.5 shadow-soft transition-colors ${
+                    idleSupervision.remainingSeconds <= 15
+                      ? "border-coral/35 bg-coral/[0.08]"
+                      : "border-amber-400/30 bg-amber-400/[0.07]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className={`flex items-center gap-2 ${idleSupervision.remainingSeconds <= 15 ? "text-coral" : "text-amber-400"}`}>
+                        <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-current" />
+                        <p className="text-sm font-semibold">闲置督促中</p>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-400">开始成长、游玩或中性计时即可解除</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <div className="text-right">
+                        <p className={`text-2xl font-semibold tabular-nums leading-none ${idleSupervision.remainingSeconds <= 15 ? "text-coral" : "text-slate-100"}`}>
+                          {formatCountdownSeconds(idleSupervision.remainingSeconds)}
+                        </p>
+                        <p className="mt-1 text-[11px] text-slate-500">后自动游玩</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleIdleSupervisionToggle(false)}
+                        className="h-9 rounded-lg border border-line bg-elevated px-3 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100"
+                      >
+                        暂停督促
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${
+                        idleSupervision.remainingSeconds <= 15 ? "bg-coral" : "bg-amber-400"
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, idleSupervision.progressRatio * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-panel px-4 py-3 shadow-soft">
+                  <div className="flex min-w-0 items-center gap-2 text-slate-400">
+                    <ShieldAlert size={16} className="shrink-0 text-slate-500" />
+                    <p className="truncate text-xs font-semibold">闲置自动游玩已暂停</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleIdleSupervisionToggle(true)}
+                    className="h-8 shrink-0 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 text-xs font-semibold text-amber-400 transition hover:bg-amber-400 hover:text-ink"
+                  >
+                    开启督促
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="order-6 lg:order-4">
           <Panel title="目标奖励" icon={<Gift size={20} />}>
             <button type="button" aria-expanded={showGoalPanel} onClick={() => setShowGoalPanel(current => !current)} className="flex h-12 w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 text-sm font-semibold text-slate-300 sm:hidden">
@@ -2419,7 +2732,13 @@ export default function Home() {
               <div className="timer-running flex flex-col gap-4 rounded-lg border border-coral/35 bg-coral/[0.07] p-5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2 text-coral"><span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" /><p className="text-sm font-semibold">游玩计时</p></div>
+                    <div className="flex flex-wrap items-center gap-2 text-coral">
+                      <span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" />
+                      <p className="text-sm font-semibold">游玩计时</p>
+                      {isAutoStartedPlay && (
+                        <span className="rounded-full border border-coral/35 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-coral">闲置自动启动</span>
+                      )}
+                    </div>
                     <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始</p>
                   </div>
                   <div className="text-right">
