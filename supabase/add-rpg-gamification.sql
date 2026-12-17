@@ -500,5 +500,29 @@ grant execute on function public.use_game_item(text, text) to authenticated;
 grant execute on function public.redeem_game_wish(uuid) to authenticated;
 grant execute on function public.claim_game_reward(text, text, text, numeric, jsonb) to authenticated;
 
+do $$
+declare
+  v_table text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach v_table in array array[
+      'game_ledger_events',
+      'game_inventory',
+      'game_wishes',
+      'idle_auto_triggers'
+    ] loop
+      if not exists (
+        select 1
+          from pg_publication_tables
+         where pubname = 'supabase_realtime'
+           and schemaname = 'public'
+           and tablename = v_table
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', v_table);
+      end if;
+    end loop;
+  end if;
+end $$;
+
 commit;
 notify pgrst, 'reload schema';
