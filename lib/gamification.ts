@@ -151,7 +151,7 @@ export function calculateFlowBoostedRange(
 }
 
 export const EFFECTIVE_HOURS_PER_LEVEL = 10;
-export const POINTS_PER_EFFECTIVE_HOUR = 20;
+export const POINTS_PER_EFFECTIVE_HOUR = 10;
 
 export type CharacterProgress = {
   totalXp: number;

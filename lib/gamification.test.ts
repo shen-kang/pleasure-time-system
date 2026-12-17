@@ -66,9 +66,9 @@ test("character progress levels up every 10 effective hours and skips neutral re
   assert.equal(empty.totalEffectiveHours, 0);
   assert.equal(empty.title, "见习玩家");
 
-  // 200 points = 10 effective hours -> Lv.2 (0.0 / 10)
+  // 100 points = 10 effective hours -> Lv.2 (0.0 / 10)
   const exact10 = calculateCharacterProgress([
-    makeRecord({ id: "g1", points: 200, decimal_hours: 10 }),
+    makeRecord({ id: "g1", points: 100, decimal_hours: 10 }),
     makeRecord({ id: "n1", points: 999, decimal_hours: 50, record_kind: "neutral" }),
   ]);
   assert.equal(exact10.totalEffectiveHours, 10);
@@ -77,9 +77,9 @@ test("character progress levels up every 10 effective hours and skips neutral re
   assert.equal(exact10.currentLevelHours, 0);
   assert.equal(exact10.remainingHours, 10);
 
-  // 500 points = 25 effective hours -> Lv.3 (5.0 / 10)
+  // 250 points = 25 effective hours -> Lv.3 (5.0 / 10)
   const exact25 = calculateCharacterProgress([
-    makeRecord({ id: "g2", points: 500, decimal_hours: 30 }),
+    makeRecord({ id: "g2", points: 250, decimal_hours: 25 }),
   ]);
   assert.equal(exact25.totalEffectiveHours, 25);
   assert.equal(exact25.level, 3);
@@ -93,22 +93,22 @@ test("skill tree uses unified 10 effective hours/level and log radar scaling", (
     { id: "c2", name: "健身", color: "#16A34A", kind: "growth", created_at: "2026-12-01T00:00:00Z" },
     { id: "c3", name: "睡眠", color: "#6366F1", kind: "neutral", created_at: "2026-12-01T00:00:00Z" },
   ];
-  // 投资: 6840 pts = 342 effective hours -> Lv.35; 健身: 400 pts = 20 effective hours -> Lv.3
+  // 投资: 6840 pts = 684 effective hours -> Lv.69; 健身: 200 pts = 20 effective hours -> Lv.3
   const records = [
     makeRecord({ id: "r1", category: "投资", points: 6840, decimal_hours: 633 }),
-    makeRecord({ id: "r2", category: "健身", points: 400, decimal_hours: 20.5 }),
+    makeRecord({ id: "r2", category: "健身", points: 200, decimal_hours: 20.5 }),
   ];
   const character = calculateCharacterProgress(records);
   const tree = calculateSkillTree(records, categories);
   assert.equal(tree.length, 2);
   assert.equal(tree[0].name, "投资");
-  assert.equal(tree[0].effectiveHours, 342);
-  assert.equal(tree[0].level, 35);
+  assert.equal(tree[0].effectiveHours, 684);
+  assert.equal(tree[0].level, 69);
   assert.equal(tree[0].radarScore, 100);
   assert.equal(tree[1].name, "健身");
   assert.equal(tree[1].effectiveHours, 20);
   assert.equal(tree[1].level, 3);
-  // Log scaling preserves visible contour (around 52 instead of ~5)
+  // Log scaling preserves visible contour
   assert.ok(tree[1].radarScore >= 40 && tree[1].radarScore < 80);
   // Unified scale guarantees overall character level >= highest individual skill level
   assert.ok(character.level >= tree[0].level);
