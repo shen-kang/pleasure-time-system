@@ -420,6 +420,13 @@ textarea::selection,
 .reward-glow-advanced { box-shadow: inset 0 0 42px rgb(var(--aqua-rgb) / 0.12); }
 .reward-glow-rare { box-shadow: inset 0 0 48px rgb(232 121 249 / 0.12); }
 .reward-glow-legendary { box-shadow: inset 0 0 54px rgb(252 211 77 / 0.14), 0 0 30px rgb(252 211 77 / 0.08); }
+@keyframes crit-pulse {
+  0%, 100% { box-shadow: inset 0 0 64px rgb(251 191 36 / 0.24), 0 0 38px rgb(251 191 36 / 0.22); }
+  50% { box-shadow: inset 0 0 82px rgb(251 191 36 / 0.36), 0 0 52px rgb(251 191 36 / 0.32); }
+}
+.reward-glow-crit {
+  animation: crit-pulse 1.8s ease-in-out infinite;
+}
 
 details > summary::-webkit-details-marker {
   display: none;

@@ -3,15 +3,17 @@
 import { parseISO } from "date-fns";
 import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
-import { checklistRestoreRows, fetchChecklistItems } from "@/lib/checklist";
-import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Trash2, TreePine, TrendingUp, Undo2, Upload, Volume2, VolumeX, Wallet, X } from "lucide-react";
+import { GameHall, type GameHallTab } from "@/components/game-hall";
+import { checklistRestoreRows, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
+import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Swords, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { TooltipProps } from "recharts";
 import { supabase } from "@/lib/supabase";
-import { ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GoalReward, GoalRewardType, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
+import { ActiveBossTarget, ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GameInventory, GameItemKey, GameLedgerEvent, GameWish, GoalReward, GoalRewardType, IdleAutoTrigger, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, MAX_TIME_INTEREST_ANNUAL_RATE, summarizeGoalRoundPoints } from "@/lib/calculations";
+import { BOSS_REWARD_MINUTES, buildDailyQuests, buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type DailyQuest, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
 import { DEFAULT_IDLE_AUTO_PLAY_SECONDS, evaluateIdleSupervision, formatCountdownSeconds, formatIdleThresholdLabel, MAX_IDLE_AUTO_PLAY_SECONDS, MIN_IDLE_AUTO_PLAY_SECONDS, normalizeIdleThresholdSeconds, resolveIdleSince } from "@/lib/idle-supervision";
 import { isTimerRolloverDue } from "@/lib/timer-rollover";
 import { backupRecordCount, createPleasureBackup, parsePleasureBackup, type PleasureBackup } from "@/lib/backup";
@@ -44,6 +46,9 @@ const idleSupervisionEnabledStoragePrefix = "pleasure-idle-supervision-enabled-"
 const idleThresholdSecondsStoragePrefix = "pleasure-idle-threshold-seconds-";
 const idleSinceStoragePrefix = "pleasure-idle-since-";
 const autoPlaySessionStoragePrefix = "pleasure-auto-play-session-";
+const idleTriggerStoragePrefix = "pleasure-idle-triggers-";
+const activeBossStoragePrefix = "pleasure-active-boss-";
+const yesterdayReportSeenStoragePrefix = "pleasure-yesterday-report-seen-";
 const chartTooltipStyle = {
   backgroundColor: "rgb(var(--panel-rgb))",
   border: "1px solid rgb(var(--line-rgb))",
@@ -175,14 +180,6 @@ function secureRandomValue() {
   crypto.getRandomValues(value);
   return value[0] / 4294967296;
 }
-function rewardTier(rate: number, minimum: number, maximum: number) {
-  if (maximum === minimum) return { label: "固定奖励", tone: "text-aqua", glow: "reward-glow-advanced" };
-  const progress = (rate - minimum) / (maximum - minimum);
-  if (progress >= 0.85) return { label: "闪耀掉落", tone: "text-amber-300", glow: "reward-glow-legendary" };
-  if (progress >= 0.6) return { label: "稀有奖励", tone: "text-fuchsia-300", glow: "reward-glow-rare" };
-  if (progress >= 0.3) return { label: "进阶奖励", tone: "text-aqua", glow: "reward-glow-advanced" };
-  return { label: "成长收获", tone: "text-emerald-300", glow: "reward-glow-standard" };
-}
 function createSteppedTicks(minimum: number, maximum: number, step: number) {
   const count = Math.round((maximum - minimum) / step);
   return Array.from({ length: count + 1 }, (_, index) => minimum + index * step);
@@ -233,26 +230,36 @@ function unlockAudio(enabled: boolean) {
   return cueAudioContext;
 }
 
-function playCue(kind: TimerKind, enabled: boolean) {
+function playCue(kind: TimerKind, enabled: boolean, rarity?: RewardRarityCode) {
   if (kind === "neutral") return;
   const context = unlockAudio(enabled);
   if (!context) return;
 
+  if (rarity === "UR" && typeof navigator !== "undefined" && "vibrate" in navigator) {
+    try { navigator.vibrate([30, 40, 70]); } catch { /* ignore unsupported */ }
+  }
+
   const scheduleNotes = () => {
-    const notes = kind === "activity" ? [523.25, 659.25, 783.99] : [246.94, 196, 164.81];
+    const notes = rarity === "UR"
+      ? [523.25, 659.25, 783.99, 1046.5]
+      : rarity === "SSR"
+        ? [587.33, 739.99, 880, 1174.66]
+        : kind === "activity"
+          ? [523.25, 659.25, 783.99]
+          : [246.94, 196, 164.81];
     const start = context.currentTime + 0.01;
     notes.forEach((frequency, index) => {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       const noteStart = start + index * 0.09;
-      oscillator.type = kind === "activity" ? "sine" : "triangle";
+      oscillator.type = rarity === "UR" ? "triangle" : kind === "activity" ? "sine" : "triangle";
       oscillator.frequency.setValueAtTime(frequency, noteStart);
       gain.gain.setValueAtTime(0.0001, noteStart);
-      gain.gain.exponentialRampToValueAtTime(kind === "activity" ? 0.12 : 0.075, noteStart + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.16);
+      gain.gain.exponentialRampToValueAtTime(rarity === "UR" ? 0.14 : kind === "activity" ? 0.12 : 0.075, noteStart + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.18);
       oscillator.connect(gain).connect(context.destination);
       oscillator.start(noteStart);
-      oscillator.stop(noteStart + 0.18);
+      oscillator.stop(noteStart + 0.2);
     });
   };
 
@@ -311,7 +318,7 @@ type MetricExplanation = {
   details: string[];
 };
 
-type NavigationSection = "timer" | "time" | "data" | "checklist";
+type NavigationSection = "timer" | "time" | "data" | "checklist" | "hall";
 
 type ToastState = {
   msg: string;
@@ -545,6 +552,16 @@ export default function Home() {
   const [idleThresholdMinutesInput, setIdleThresholdMinutesInput] = useState(String(DEFAULT_IDLE_AUTO_PLAY_SECONDS / 60));
   const [idleSince, setIdleSince] = useState<number | null>(null);
   const [autoStartedPlaySessionId, setAutoStartedPlaySessionId] = useState<string | null>(null);
+  const [gameLedgerEvents, setGameLedgerEvents] = useState<GameLedgerEvent[]>([]);
+  const [gameInventory, setGameInventory] = useState<GameInventory | null>(null);
+  const [gameWishes, setGameWishes] = useState<GameWish[]>([]);
+  const [idleAutoTriggers, setIdleAutoTriggers] = useState<IdleAutoTrigger[]>([]);
+  const [gameSchemaReady, setGameSchemaReady] = useState(true);
+  const [gameHallTab, setGameHallTab] = useState<GameHallTab>("rpg");
+  const [gameBusyKey, setGameBusyKey] = useState<string | null>(null);
+  const [checklistItemsSnapshot, setChecklistItemsSnapshot] = useState<ChecklistItem[]>([]);
+  const [activeBoss, setActiveBoss] = useState<ActiveBossTarget | null>(null);
+  const [yesterdayReportModalOpen, setYesterdayReportModalOpen] = useState(false);
   const goalClaimInFlight = useRef(false);
   const revealTimeoutRef = useRef<number | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
@@ -616,10 +633,14 @@ export default function Home() {
       readLocal<unknown>(idleThresholdSecondsStoragePrefix + scope, DEFAULT_IDLE_AUTO_PLAY_SECONDS),
     );
     const storedAutoSession = readLocal<unknown>(autoPlaySessionStoragePrefix + scope, null);
+    const storedTriggers = readLocal<IdleAutoTrigger[]>(idleTriggerStoragePrefix + scope, []);
+    const storedBoss = readLocal<ActiveBossTarget | null>(activeBossStoragePrefix + scope, null);
     setIdleSupervisionEnabled(enabled);
     setIdleThresholdSeconds(storedThreshold);
     setIdleThresholdMinutesInput(String(Number((storedThreshold / 60).toFixed(1))));
     setAutoStartedPlaySessionId(typeof storedAutoSession === "string" && storedAutoSession ? storedAutoSession : null);
+    setIdleAutoTriggers(Array.isArray(storedTriggers) ? storedTriggers : []);
+    setActiveBoss(storedBoss && typeof storedBoss.checklistItemId === "string" ? storedBoss : null);
     setInitialSyncDone(false);
     setIdleSince(null);
     previousActiveTimerRef.current = null;
@@ -704,7 +725,7 @@ export default function Home() {
      try {
      // The database also runs this independently when every device is asleep.
      await recClient.rpc("sync_active_timer");
-     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { error: categoryKindError }, { data: settingsData, error: settingsError }, { data: adjustmentData, error: adjustmentError }, { data: growthEstimateData, error: growthEstimateError }, { data: interestSettingsData, error: interestSettingsError }, { data: interestHistoryData, error: interestHistoryError }, { data: goalData, error: goalError }] = await Promise.all([
+     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { error: categoryKindError }, { data: settingsData, error: settingsError }, { data: adjustmentData, error: adjustmentError }, { data: growthEstimateData, error: growthEstimateError }, { data: interestSettingsData, error: interestSettingsError }, { data: interestHistoryData, error: interestHistoryError }, { data: goalData, error: goalError }, { data: ledgerData, error: ledgerError }, { data: inventoryData, error: inventoryError }, { data: wishesData, error: wishesError }, { data: triggerData, error: triggerError }] = await Promise.all([
        recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("active_timers").select("*").eq("user_id", uid).eq("is_running", true).maybeSingle(),
@@ -716,6 +737,10 @@ export default function Home() {
        recClient.from("user_settings").select("time_interest_annual_rate").eq("user_id", uid).maybeSingle(),
        recClient.from("time_interest_rate_history").select("*").eq("user_id", uid).order("effective_at", { ascending: true }),
        recClient.from("goal_rewards").select("*").eq("user_id", uid).order("awarded_at", { ascending: false }),
+       recClient.from("game_ledger_events").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+       recClient.from("game_inventory").select("*").eq("user_id", uid).maybeSingle(),
+       recClient.from("game_wishes").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+       recClient.from("idle_auto_triggers").select("*").eq("user_id", uid).order("triggered_at", { ascending: false }).limit(200),
      ]);
       if (disposed) return;
       if (rd) { setRecords(rd as ActivityRecord[]); writeLocal(rk, rd); }
@@ -825,6 +850,21 @@ export default function Home() {
       } else {
         setTimeInterestSchemaReady(false);
       }
+      const missingGameTable = [ledgerError, inventoryError, wishesError, triggerError].some(
+        err => err && (["42P01", "PGRST205"].includes(err.code) || err.message.toLowerCase().includes("game_") || err.message.toLowerCase().includes("idle_auto_triggers")),
+      );
+      if (missingGameTable) {
+        setGameSchemaReady(false);
+      } else {
+        setGameSchemaReady(true);
+        if (ledgerData) setGameLedgerEvents(ledgerData as GameLedgerEvent[]);
+        setGameInventory((inventoryData as GameInventory | null) ?? null);
+        if (wishesData) setGameWishes(wishesData as GameWish[]);
+        if (triggerData) {
+          setIdleAutoTriggers(triggerData as IdleAutoTrigger[]);
+          writeLocal(idleTriggerStoragePrefix + uid, triggerData);
+        }
+      }
      } finally {
        loading = false;
        if (reloadRequested && !disposed) { reloadRequested = false; void load(); }
@@ -841,6 +881,10 @@ export default function Home() {
       .on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${userId}` }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "time_interest_rate_history", filter: `user_id=eq.${userId}` }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "goal_rewards", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_ledger_events", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_inventory", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_wishes", filter: `user_id=eq.${userId}` }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "idle_auto_triggers", filter: `user_id=eq.${userId}` }, load)
       .subscribe();
     const refreshVisible = () => { if (document.visibilityState === "visible") void load(); };
     const refreshTimer = async () => {
@@ -885,13 +929,15 @@ export default function Home() {
     let frame = 0;
     const updateActiveSection = () => {
       const timerSection = document.getElementById("timer-section");
+      const hallSection = document.getElementById("game-hall-section");
       const timeSection = document.getElementById(window.matchMedia("(min-width: 1024px)").matches ? "timeline-section" : "time-section");
       const dataSection = document.getElementById("data-section");
       if (!timerSection || !timeSection || !dataSection) return;
       const focusLine = window.scrollY + Math.min(180, window.innerHeight * 0.28);
       const dataTop = dataSection.getBoundingClientRect().top + window.scrollY;
+      const hallTop = hallSection ? hallSection.getBoundingClientRect().top + window.scrollY : Infinity;
       const timeTop = timeSection.getBoundingClientRect().top + window.scrollY;
-      setActiveSection(dataTop <= focusLine ? "data" : timeTop <= focusLine ? "time" : "timer");
+      setActiveSection(dataTop <= focusLine ? "data" : hallTop <= focusLine ? "hall" : timeTop <= focusLine ? "time" : "timer");
     };
     const scheduleUpdate = () => {
       window.cancelAnimationFrame(frame);
@@ -913,15 +959,26 @@ export default function Home() {
       .filter(record => record.record_kind !== "neutral")
       .reduce((sum, record) => sum + Number(record.earned_minutes), 0);
     const rewardEarned = goalRewards.reduce((s, i) => s + Number(i.earned_minutes), 0);
-    const spent = spends.reduce((s, i) => s + i.minutes, 0);
+    const gameBonusEarned = gameLedgerEvents
+      .filter(ev => Number(ev.delta_minutes) > 0)
+      .reduce((s, ev) => s + Number(ev.delta_minutes), 0);
+    const gameCostSpent = gameLedgerEvents
+      .filter(ev => Number(ev.delta_minutes) < 0)
+      .reduce((s, ev) => s + Math.abs(Number(ev.delta_minutes)), 0);
+    const spent = spends.reduce((s, i) => s + i.minutes, 0) + gameCostSpent;
     const today = records.filter(i => i.record_kind !== "neutral" && isSameBusinessDay(i.created_at, timerNow));
-    const earned = activityEarned + rewardEarned;
+    const earned = activityEarned + rewardEarned + gameBonusEarned;
     const ledgerEvents = [
       ...records
         .filter(record => record.record_kind !== "neutral")
         .map(record => ({ at: record.created_at, kind: "activity" as const, minutes: Number(record.earned_minutes) })),
       ...goalRewards.map(reward => ({ at: reward.awarded_at, kind: "reward" as const, minutes: Number(reward.earned_minutes) })),
       ...spends.map(spend => ({ at: spend.created_at, kind: "spend" as const, minutes: Number(spend.minutes) })),
+      ...gameLedgerEvents.map(ev => ({
+        at: ev.created_at,
+        kind: Number(ev.delta_minutes) >= 0 ? ("reward" as const) : ("spend" as const),
+        minutes: Math.abs(Number(ev.delta_minutes)),
+      })),
     ];
     const quotaBalances = calculateQuotaBalances(ledgerEvents, timeInterestRates, new Date(timerNow));
     const startOfTodayBalances = calculateQuotaBalances(ledgerEvents, timeInterestRates, startOfBusinessDay(timerNow));
@@ -936,7 +993,7 @@ export default function Home() {
       interestEarnedToday: Math.max(0, quotaBalances.interestEarnedMinutes - startOfTodayBalances.interestEarnedMinutes),
       todayPoints: today.reduce((s, i) => s + i.points, 0),
     };
-  }, [goalRewards, records, spends, timeInterestRates, timerNow]);
+  }, [gameLedgerEvents, goalRewards, records, spends, timeInterestRates, timerNow]);
   const currentTimeInterestAnnualRate = useMemo(
     () => getCurrentTimeInterestAnnualRate(timeInterestRates, timeInterestAnnualRate, new Date(timerNow)),
     [timeInterestAnnualRate, timeInterestRates, timerNow],
@@ -1030,15 +1087,30 @@ export default function Home() {
     }
     document.title = "人生游戏系统";
   }, [activeTimer, idleSupervision.remainingSeconds, idleSupervision.status, isAutoStartedPlay, liveElapsedSeconds]);
+  const flowBoostedRange = useMemo(
+    () => calculateFlowBoostedRange(
+      rewardRateMin,
+      rewardRateMax,
+      activeTimer?.kind === "activity" ? liveElapsedSeconds : 0,
+      Boolean(gameInventory?.lucky_dice_armed),
+    ),
+    [activeTimer?.kind, gameInventory?.lucky_dice_armed, liveElapsedSeconds, rewardRateMax, rewardRateMin],
+  );
   const timerPreview = useMemo(() => {
-    const result = calculateActivityRewardRange(liveElapsedSeconds, focusScore, rewardRateMin, rewardRateMax);
+    const result = calculateActivityRewardRange(
+      liveElapsedSeconds,
+      focusScore,
+      flowBoostedRange.effectiveMinimum,
+      flowBoostedRange.effectiveMaximum,
+    );
+    const multiplier = gameInventory?.double_charge_armed ? 1.25 : 1;
     return {
       decimal: result.decimalHours,
-      points: result.points,
-      earnedMinimum: result.minimumEarnedMinutes,
-      earnedMaximum: result.maximumEarnedMinutes,
+      points: result.points * multiplier,
+      earnedMinimum: result.minimumEarnedMinutes * multiplier,
+      earnedMaximum: result.maximumEarnedMinutes * multiplier,
     };
-  }, [focusScore, liveElapsedSeconds, rewardRateMax, rewardRateMin]);
+  }, [flowBoostedRange.effectiveMaximum, flowBoostedRange.effectiveMinimum, focusScore, gameInventory?.double_charge_armed, liveElapsedSeconds]);
 
   const entertainmentTimerPreview = useMemo(
     () => calculateEntertainmentCharge(liveElapsedSeconds / 60, entertainmentScore, entertainmentAdjustmentPercent),
@@ -1103,19 +1175,79 @@ export default function Home() {
     const activityEarned = records
       .filter(record => record.record_kind !== "neutral" && isSameBusinessDay(record.created_at, timerNow))
       .reduce((sum, record) => sum + Number(record.earned_minutes), 0);
-    const rewardEarned = goalRewards
+    const goalRewardEarned = goalRewards
       .filter(reward => isSameBusinessDay(reward.awarded_at, timerNow))
       .reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
+    const gameRewardEarned = gameLedgerEvents
+      .filter(ev => Number(ev.delta_minutes) > 0 && isSameBusinessDay(ev.created_at, timerNow))
+      .reduce((sum, ev) => sum + Number(ev.delta_minutes), 0);
+    const gameCostDeducted = gameLedgerEvents
+      .filter(ev => Number(ev.delta_minutes) < 0 && isSameBusinessDay(ev.created_at, timerNow))
+      .reduce((sum, ev) => sum + Math.abs(Number(ev.delta_minutes)), 0);
+    const rewardEarned = goalRewardEarned + gameRewardEarned;
     const deducted = spends
       .filter(spend => isSameBusinessDay(spend.created_at, timerNow))
-      .reduce((sum, spend) => sum + Number(spend.minutes), 0);
+      .reduce((sum, spend) => sum + Number(spend.minutes), 0) + gameCostDeducted;
     return {
       activityEarned,
       rewardEarned,
       deducted,
       net: activityEarned - deducted,
     };
-  }, [goalRewards, records, spends, timerNow]);
+  }, [gameLedgerEvents, goalRewards, records, spends, timerNow]);
+
+  const todayDateKey = formatBusinessDate(timerNow, "date-key");
+  const idleTriggersToday = useMemo(
+    () => idleAutoTriggers.filter(item => item.business_date === todayDateKey).length,
+    [idleAutoTriggers, todayDateKey],
+  );
+  const characterProgress = useMemo(() => calculateCharacterProgress(records), [records]);
+  const skillTree = useMemo(() => calculateSkillTree(records, categories), [categories, records]);
+  const dailyStreak = useMemo(
+    () => calculateDailyStreak(records, gameInventory?.protected_dates || [], DAILY_TARGET, new Date(timerNow)),
+    [gameInventory?.protected_dates, records, timerNow],
+  );
+  const dailyQuests = useMemo(
+    () => buildDailyQuests(userId || "local", todayDateKey, records, idleTriggersToday),
+    [idleTriggersToday, records, todayDateKey, userId],
+  );
+  const claimedGameEventKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const ev of gameLedgerEvents) {
+      if (ev.event_key) keys.add(ev.event_key);
+    }
+    return keys;
+  }, [gameLedgerEvents]);
+  const yesterdayReport = useMemo(
+    () => buildYesterdayReport({
+      records,
+      spends,
+      goalRewards,
+      gameLedgerEvents,
+      timeInterestRates,
+      idleTriggers: idleAutoTriggers,
+      rewardRateMin,
+      rewardRateMax,
+      now: new Date(timerNow),
+    }),
+    [gameLedgerEvents, goalRewards, idleAutoTriggers, records, rewardRateMax, rewardRateMin, spends, timeInterestRates, timerNow],
+  );
+  const pendingGameRewardsCount = useMemo(() => {
+    const questCount = dailyQuests.filter(q => q.completed && !claimedGameEventKeys.has(q.eventKey)).length;
+    const zeroIdleReady = yesterdayReport.zeroIdleEligible && !claimedGameEventKeys.has(yesterdayReport.zeroIdleEventKey);
+    return questCount + (zeroIdleReady ? 1 : 0);
+  }, [claimedGameEventKeys, dailyQuests, yesterdayReport.zeroIdleEligible, yesterdayReport.zeroIdleEventKey]);
+
+  useEffect(() => {
+    if (!initialSyncDone || !yesterdayReport.hasAnyActivity) return;
+    const scope = userId || "local";
+    const seenKey = yesterdayReportSeenStoragePrefix + scope;
+    const seenDate = readLocal<string>(seenKey, "");
+    if (seenDate !== todayDateKey) {
+      writeLocal(seenKey, todayDateKey);
+      setYesterdayReportModalOpen(true);
+    }
+  }, [initialSyncDone, todayDateKey, userId, yesterdayReport.hasAnyActivity]);
 
   const quotaSupportDays = useMemo(() => {
     const { start, end } = completedAnalyticsRange("week", new Date(timerNow));
@@ -1423,6 +1555,26 @@ export default function Home() {
         const sessionKey = inserted.session_id || inserted.id;
         setAutoStartedPlaySessionId(sessionKey);
         writeLocal(autoSessionKey, sessionKey);
+        const businessDate = formatBusinessDate(startedAtIso, "date-key");
+        const triggerEntry: IdleAutoTrigger = {
+          id: crypto.randomUUID(),
+          user_id: userId,
+          business_date: businessDate,
+          triggered_at: startedAtIso,
+        };
+        setIdleAutoTriggers(current => {
+          const next = [triggerEntry, ...current].slice(0, 200);
+          writeLocal(idleTriggerStoragePrefix + scope, next);
+          return next;
+        });
+        if (gameSchemaReady && supabase) {
+          void supabase.from("idle_auto_triggers").insert({
+            id: triggerEntry.id,
+            user_id: userId,
+            business_date: businessDate,
+            triggered_at: startedAtIso,
+          });
+        }
         showToast(`超过 ${formatIdleThresholdLabel(idleThresholdSeconds)} 未计时，已自动启动游玩计时`, "error");
       } else {
         setAutoStartedPlaySessionId(null);
@@ -1467,6 +1619,12 @@ export default function Home() {
 
   function presentSettlement(activity: ActivityRecord, claimedRewards: GoalReward[]) {
     if (revealTimeoutRef.current !== null) window.clearTimeout(revealTimeoutRef.current);
+    const rarity = classifyRewardRarity(
+      Number(activity.entertainment_minutes_per_point || 0),
+      rewardRateMin,
+      rewardRateMax,
+      Boolean(activity.is_crit),
+    );
     setSettlementReveal({
       activity,
       goalRewards: claimedRewards,
@@ -1476,7 +1634,7 @@ export default function Home() {
     });
     revealTimeoutRef.current = window.setTimeout(() => {
       setSettlementReveal(current => current ? { ...current, revealed: true } : null);
-      playCue("activity", soundEnabled);
+      playCue("activity", soundEnabled, rarity.code);
       revealTimeoutRef.current = null;
     }, 1200);
   }
@@ -1484,7 +1642,14 @@ export default function Home() {
   function applyTimerResult(result: TimerSyncResult) {
     setActiveTimer(result.timer);
     setTimerNow(Date.now());
-    if (result.record) setRecords(current => [result.record!, ...current.filter(row => row.id !== result.record!.id)]);
+    if (result.record) {
+      setRecords(current => [result.record!, ...current.filter(row => row.id !== result.record!.id)]);
+      if (result.record.buff_applied) {
+        setGameInventory(current => current
+          ? { ...current, lucky_dice_armed: false, double_charge_armed: false }
+          : current);
+      }
+    }
     if (result.spend) setSpends(current => [result.spend!, ...current.filter(row => row.id !== result.spend!.id)]);
     if (result.goal_rewards?.length) setGoalRewards(current => {
       const incoming = new Set(result.goal_rewards!.map(row => row.id));
@@ -1551,6 +1716,226 @@ export default function Home() {
   async function finishActivityTimer() { await finishTimer("activity"); }
   async function finishNeutralTimer() { await finishTimer("neutral"); }
   async function finishEntertainmentTimer() { await finishTimer("entertainment"); }
+
+  async function handleBuyItem(itemKey: GameItemKey) {
+    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
+    setGameBusyKey(`buy-${itemKey}`);
+    try {
+      const { data, error } = await supabase.rpc("buy_game_item", { p_item_key: itemKey });
+      if (error) throw error;
+      const payload = data as { inventory: GameInventory; event: GameLedgerEvent };
+      setGameInventory(payload.inventory);
+      setGameLedgerEvents(current => [payload.event, ...current]);
+      showToast(`${payload.event.title} 成功`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "购买失败", "error");
+    } finally {
+      setGameBusyKey(null);
+    }
+  }
+
+  async function handleUseItem(itemKey: GameItemKey, targetDate?: string) {
+    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
+    setGameBusyKey(`use-${itemKey}`);
+    try {
+      const { data, error } = await supabase.rpc("use_game_item", {
+        p_item_key: itemKey,
+        p_target_date: targetDate ?? null,
+      });
+      if (error) throw error;
+      const payload = data as { inventory: GameInventory };
+      setGameInventory(payload.inventory);
+      showToast(
+        itemKey === "streak_shield"
+          ? `已消耗 1 个连胜护盾，昨日(${targetDate})连胜已保住`
+          : itemKey === "lucky_dice"
+            ? "幸运骰子已装备：下次成长开奖保底 70% 分位！"
+            : "双倍充能卡已装备：下次成长结算积分 +25%！",
+      );
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "使用失败", "error");
+    } finally {
+      setGameBusyKey(null);
+    }
+  }
+
+  async function handleCreateWish(title: string, costMinutes: number, checklistItemId: string | null = null) {
+    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return false;
+    setGameBusyKey("create-wish");
+    try {
+      const { data, error } = await supabase
+        .from("game_wishes")
+        .insert({
+          user_id: userId,
+          title,
+          cost_minutes: Number(costMinutes.toFixed(2)),
+          checklist_item_id: checklistItemId,
+        })
+        .select("*")
+        .single();
+      if (error) throw error;
+      setGameWishes(current => [data as GameWish, ...current]);
+      showToast(`已上架愿望「${title}」`);
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "上架失败", "error");
+      return false;
+    } finally {
+      setGameBusyKey(null);
+    }
+  }
+
+  async function handleRedeemWish(wish: GameWish) {
+    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
+    if (totals.balance < Number(wish.cost_minutes)) {
+      showToast("当前可用游玩额度不足，无法兑换该愿望", "error");
+      return;
+    }
+    setGameBusyKey(`wish-${wish.id}`);
+    try {
+      const { data, error } = await supabase.rpc("redeem_game_wish", { p_wish_id: wish.id });
+      if (error) throw error;
+      const payload = data as { wish: GameWish; event: GameLedgerEvent };
+      setGameWishes(current => current.map(w => (w.id === payload.wish.id ? payload.wish : w)));
+      setGameLedgerEvents(current => [payload.event, ...current]);
+      if (payload.wish.checklist_item_id) {
+        window.dispatchEvent(new Event("checklist-restored"));
+      }
+      playCue("activity", soundEnabled, "SSR");
+      showToast(`愿望「${wish.title}」兑换成功！`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "兑换失败", "error");
+    } finally {
+      setGameBusyKey(null);
+    }
+  }
+
+  async function handleDeleteWish(wishId: string) {
+    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
+    setGameBusyKey(`del-wish-${wishId}`);
+    try {
+      const { error } = await supabase.from("game_wishes").delete().eq("id", wishId).eq("user_id", userId);
+      if (error) throw error;
+      setGameWishes(current => current.filter(w => w.id !== wishId));
+      showToast("已移除愿望");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "删除失败", "error");
+    } finally {
+      setGameBusyKey(null);
+    }
+  }
+
+  async function claimGameLedgerReward(
+    eventType: "quest_reward" | "boss_reward" | "zero_idle_reward",
+    eventKey: string,
+    title: string,
+    minutes: number,
+    metadata: Record<string, unknown> = {},
+  ) {
+    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return false;
+    setGameBusyKey(eventKey);
+    try {
+      const { data, error } = await supabase.rpc("claim_game_reward", {
+        p_event_type: eventType,
+        p_event_key: eventKey,
+        p_title: title,
+        p_minutes: minutes,
+        p_metadata: metadata,
+      });
+      if (error) throw error;
+      const payload = data as { event: GameLedgerEvent; already_claimed: boolean };
+      setGameLedgerEvents(current => [payload.event, ...current.filter(e => e.id !== payload.event.id)]);
+      if (payload.already_claimed) {
+        showToast("该项奖励已经领取过了");
+      } else {
+        playCue("activity", soundEnabled, "SSR");
+        showToast(`${title} · 额度 +${formatMinutes(minutes)} 分钟`);
+      }
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "领奖失败", "error");
+      return false;
+    } finally {
+      setGameBusyKey(null);
+    }
+  }
+
+  async function handleClaimQuest(quest: DailyQuest) {
+    await claimGameLedgerReward("quest_reward", quest.eventKey, `悬赏达成：${quest.title}`, quest.rewardMinutes, {
+      quest_id: quest.id,
+    });
+  }
+
+  async function handleClaimZeroIdle(report: YesterdayReport) {
+    await claimGameLedgerReward(
+      "zero_idle_reward",
+      report.zeroIdleEventKey,
+      `全天掌控者（${report.yesterdayLabel}）`,
+      ZERO_IDLE_REWARD_MINUTES,
+      { date_key: report.yesterdayDateKey },
+    );
+  }
+
+  async function handleStartBoss(item: ChecklistItem, category: string) {
+    const started = Boolean(await startTimer("activity", category, true));
+    if (!started) return false;
+    const target: ActiveBossTarget = {
+      checklistItemId: item.id,
+      title: item.title,
+      category,
+      startedAt: new Date().toISOString(),
+    };
+    setActiveBoss(target);
+    writeLocal(activeBossStoragePrefix + (userId || "local"), target);
+    scrollToSection("timer-section");
+    showToast(`⚔️ Boss 战开启：${item.title}`);
+    return true;
+  }
+
+  async function handleCompleteBoss(item: ChecklistItem) {
+    const scope = userId || "local";
+    setActiveBoss(null);
+    if (typeof window !== "undefined") window.localStorage.removeItem(activeBossStoragePrefix + scope);
+    if (!gameSchemaReady) {
+      showToast(`⚔️ 斩杀 Boss「${item.title}」！（升级数据库后可自动发放 +${BOSS_REWARD_MINUTES} 分钟宝箱）`);
+      return;
+    }
+    await claimGameLedgerReward(
+      "boss_reward",
+      `boss-${item.id}`,
+      `讨伐 Boss：${item.title}`,
+      BOSS_REWARD_MINUTES,
+      { checklist_item_id: item.id },
+    );
+  }
+
+  async function slayBossAndFinishTimer() {
+    if (!activeBoss || !supabase || !userId) return;
+    const target = activeBoss;
+    const nowIso = new Date().toISOString();
+    const { error } = await supabase
+      .from("life_checklist_items")
+      .update({ completed_at: nowIso })
+      .eq("id", target.checklistItemId)
+      .eq("user_id", userId);
+    if (!error) {
+      window.dispatchEvent(new Event("checklist-restored"));
+    }
+    setActiveBoss(null);
+    if (typeof window !== "undefined") window.localStorage.removeItem(activeBossStoragePrefix + userId);
+    if (gameSchemaReady) {
+      await claimGameLedgerReward(
+        "boss_reward",
+        `boss-${target.checklistItemId}`,
+        `讨伐 Boss：${target.title}`,
+        BOSS_REWARD_MINUTES,
+        { checklist_item_id: target.checklistItemId },
+      );
+    }
+    if (activeTimer?.kind === "activity") {
+      await finishActivityTimer();
+    }
+  }
 
   function handleIdleSupervisionToggle(nextEnabled: boolean) {
     const scope = userId || "local";
@@ -2126,7 +2511,17 @@ export default function Home() {
  }
 
   function scrollToSection(id: string, expand?: () => void) {
-    setActiveSection(id === "timer-section" ? "timer" : id === "data-section" ? "data" : id === "checklist-section" ? "checklist" : "time");
+    setActiveSection(
+      id === "timer-section"
+        ? "timer"
+        : id === "data-section"
+          ? "data"
+          : id === "checklist-section"
+            ? "checklist"
+            : id === "game-hall-section"
+              ? "hall"
+              : "time",
+    );
     expand?.();
     window.requestAnimationFrame(() => {
       const section = document.getElementById(id);
@@ -2157,14 +2552,19 @@ export default function Home() {
   const yesterdayTimelineSummary = summarizeTimelineDay(timelineSpans, timelineYesterday);
   const revealedRewardRate = Number(settlementReveal?.activity.entertainment_minutes_per_point || 0);
   const revealedLuckIndex = formatLuckIndex(revealedRewardRate, settlementReveal?.rangeMinimum || DEFAULT_REWARD_RATE_MIN, settlementReveal?.rangeMaximum || DEFAULT_REWARD_RATE_MAX);
-  const revealedTier = rewardTier(revealedRewardRate, settlementReveal?.rangeMinimum || 0, settlementReveal?.rangeMaximum || 0);
+  const revealedRarity = classifyRewardRarity(
+    revealedRewardRate,
+    settlementReveal?.rangeMinimum || 0,
+    settlementReveal?.rangeMaximum || 0,
+    Boolean(settlementReveal?.activity.is_crit),
+  );
   const revealedBonusMinutes = settlementReveal?.goalRewards.reduce((sum, reward) => sum + Number(reward.earned_minutes), 0) || 0;
 
   return (
     <>
       {settlementReveal && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={() => settlementReveal.revealed && setSettlementReveal(null)}>
-          <div role="dialog" aria-modal="true" aria-labelledby="settlement-title" aria-live="polite" className="reward-reveal-shell relative max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border border-aqua/30 bg-panel p-5 shadow-deep" onClick={event => event.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-labelledby="settlement-title" aria-live="polite" className={`reward-reveal-shell relative max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border bg-panel p-5 shadow-deep ${settlementReveal.revealed ? revealedRarity.border : "border-aqua/30"}`} onClick={event => event.stopPropagation()}>
             {!settlementReveal.revealed ? (
               <div className="flex min-h-[360px] flex-col items-center justify-center text-center">
                 <div className="reward-dice-stage flex h-24 w-24 items-center justify-center rounded-lg border border-aqua/30 bg-aqua/10 text-aqua">
@@ -2177,12 +2577,15 @@ export default function Home() {
             ) : (
               <div className="reward-result-enter">
                 <button aria-label="关闭奖励结果" title="关闭" onClick={() => setSettlementReveal(null)} className="absolute right-3 top-3 z-10 flex h-10 w-10 items-center justify-center rounded-lg bg-elevated/80 text-slate-400 transition hover:bg-line hover:text-slate-100"><X size={18} /></button>
-                <div className={`reward-result-hero ${revealedTier.glow} relative overflow-hidden rounded-lg border border-line bg-canvas px-5 py-7 text-center`}>
-                  <Sparkles className={`absolute left-4 top-4 ${revealedTier.tone}`} size={19} />
-                  <Sparkles className={`absolute bottom-5 right-4 ${revealedTier.tone}`} size={15} />
-                  <p className={`text-xs font-bold tracking-normal ${revealedTier.tone}`}>{revealedTier.label}</p>
-                  <p id="settlement-title" className="mt-3 text-sm font-semibold text-slate-400">本次成长获得</p>
-                  <div className="mt-1 flex items-baseline justify-center gap-1 text-aqua">
+                <div className={`reward-result-hero ${revealedRarity.glow} relative overflow-hidden rounded-lg border ${revealedRarity.border} bg-canvas px-5 py-7 text-center`}>
+                  <Sparkles className={`absolute left-4 top-4 ${revealedRarity.tone}`} size={19} />
+                  <Sparkles className={`absolute bottom-5 right-4 ${revealedRarity.tone}`} size={15} />
+                  <span className={`inline-flex items-center gap-1 rounded-full border ${revealedRarity.border} bg-panel/70 px-3 py-1 text-xs font-bold ${revealedRarity.tone}`}>
+                    {revealedRarity.badge}
+                  </span>
+                  <p className={`mt-2 text-xs font-semibold tracking-normal ${revealedRarity.tone}`}>{revealedRarity.label}</p>
+                  <p id="settlement-title" className="mt-2.5 text-sm font-semibold text-slate-400">本次成长获得</p>
+                  <div className={`mt-1 flex items-baseline justify-center gap-1 ${revealedRarity.code === "UR" ? "text-amber-300" : "text-aqua"}`}>
                     <span className="text-5xl font-semibold tabular-nums">+{formatMinutes(Number(settlementReveal.activity.earned_minutes))}</span>
                     <span className="text-sm font-semibold">分钟</span>
                   </div>
@@ -2191,6 +2594,25 @@ export default function Home() {
                     <span className="text-xs text-slate-400">本次幸运指数</span>
                     <span className="font-bold tabular-nums text-slate-100">{revealedLuckIndex}</span>
                   </div>
+                  {(Number(settlementReveal.activity.flow_stage || 0) > 0 || settlementReveal.activity.buff_applied) && (
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-semibold">
+                      {Number(settlementReveal.activity.flow_stage || 0) > 0 && (
+                        <span className="rounded-full border border-aqua/30 bg-aqua/10 px-2.5 py-0.5 text-aqua">
+                          心流阶段 {settlementReveal.activity.flow_stage}
+                        </span>
+                      )}
+                      {settlementReveal.activity.buff_applied?.includes("lucky_dice") && (
+                        <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2.5 py-0.5 text-amber-300">
+                          幸运骰子生效
+                        </span>
+                      )}
+                      {settlementReveal.activity.buff_applied?.includes("double_charge") && (
+                        <span className="rounded-full border border-fuchsia-400/35 bg-fuchsia-400/10 px-2.5 py-0.5 text-fuchsia-300">
+                          双倍充能 +25%
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-4 grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-elevated/60 py-3 text-center">
@@ -2223,6 +2645,61 @@ export default function Home() {
                 <button onClick={() => setSettlementReveal(null)} className="primary-button mt-5"><CheckCircle2 size={19} />收下奖励</button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {yesterdayReportModalOpen && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm" onClick={() => setYesterdayReportModalOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="yesterday-report-title" className="w-full max-w-sm rounded-lg border border-amber-400/35 bg-panel p-5 shadow-deep" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs text-slate-400">{yesterdayReport.yesterdayLabel} · 昨日战报结算</p>
+                <h3 id="yesterday-report-title" className="mt-1 text-lg font-bold text-slate-100">{yesterdayReport.gradeTitle}</h3>
+              </div>
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border-2 border-amber-400/45 bg-amber-400/15 text-2xl font-black text-amber-300">
+                {yesterdayReport.grade}
+              </div>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2.5 text-center">
+              <div className="rounded-lg border border-line bg-elevated/60 p-3">
+                <p className="text-[11px] text-slate-500">昨日积分</p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-aqua">{yesterdayReport.points}</p>
+              </div>
+              <div className="rounded-lg border border-line bg-elevated/60 p-3">
+                <p className="text-[11px] text-slate-500">昨日手气</p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-amber-300">
+                  {yesterdayReport.avgLuckIndex != null ? `${yesterdayReport.avgLuckIndex}%` : "暂无"}
+                </p>
+              </div>
+            </div>
+            <div className="mt-3 rounded-lg border border-line bg-canvas/40 px-3 py-2.5 text-xs leading-6 text-slate-300">
+              <p>成长 {yesterdayReport.growthMinutes} 分 · 游玩 {yesterdayReport.playMinutes} 分 · 复利 +{yesterdayReport.interestMinutes} 分</p>
+              <p>MVP 技能：<span className="font-semibold text-aqua">{yesterdayReport.mvpSkill || "暂无"}</span> · 自动游玩：<span className={yesterdayReport.idleTriggerCount === 0 ? "text-emerald-400" : "text-coral"}>{yesterdayReport.idleTriggerCount} 次</span></p>
+            </div>
+            <div className="mt-4 flex gap-2">
+              {yesterdayReport.zeroIdleEligible && !claimedGameEventKeys.has(yesterdayReport.zeroIdleEventKey) && gameSchemaReady && (
+                <button
+                  type="button"
+                  disabled={gameBusyKey !== null}
+                  onClick={() => { void handleClaimZeroIdle(yesterdayReport); setYesterdayReportModalOpen(false); }}
+                  className="h-11 flex-1 rounded-lg bg-emerald-400 px-3 text-xs font-bold text-ink"
+                >
+                  领 +{ZERO_IDLE_REWARD_MINUTES}m 掌控奖
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setYesterdayReportModalOpen(false);
+                  setGameHallTab("report");
+                  scrollToSection("game-hall-section");
+                }}
+                className="h-11 flex-1 rounded-lg bg-aqua px-3 text-sm font-bold text-ink"
+              >
+                进入游戏大厅
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2284,16 +2761,22 @@ export default function Home() {
             </div>
           </div>
         </div>
-        <nav aria-label="电脑快捷导航" className="absolute left-1/2 hidden -translate-x-1/2 grid-cols-4 rounded-lg border border-line bg-elevated/90 p-1 lg:grid">
+        <nav aria-label="电脑快捷导航" className="absolute left-1/2 hidden -translate-x-1/2 grid-cols-5 rounded-lg border border-line bg-elevated/90 p-1 lg:grid">
           {([
             { key: "timer" as const, label: "计时", icon: Clock3, target: "timer-section" },
             { key: "time" as const, label: "时间", icon: Grid3X3, target: "time-section" },
             { key: "checklist" as const, label: "清单", icon: ListChecks, target: "checklist-section" },
+            { key: "hall" as const, label: "大厅", icon: Gamepad2, target: "game-hall-section", badge: pendingGameRewardsCount },
             { key: "data" as const, label: "数据", icon: BarChart3, target: "data-section" },
           ]).map(item => {
             const Icon = item.icon;
             const selected = activeSection === item.key;
-            return <button key={item.key} aria-current={selected ? "page" : undefined} onClick={() => scrollToSection(item.target, item.key === "data" ? () => setShowDashboard(true) : undefined)} className={`flex h-9 min-w-20 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-semibold transition ${selected ? "bg-panel text-aqua shadow-soft" : "text-slate-500 hover:text-slate-200"}`}><Icon size={15} /><span>{item.label}</span></button>;
+            return (
+              <button key={item.key} aria-current={selected ? "page" : undefined} onClick={() => scrollToSection(item.target, item.key === "data" ? () => setShowDashboard(true) : undefined)} className={`relative flex h-9 min-w-20 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-semibold transition ${selected ? "bg-panel text-aqua shadow-soft" : "text-slate-500 hover:text-slate-200"}`}>
+                <Icon size={15} /><span>{item.label}</span>
+                {Boolean(item.badge) && <span className="h-2 w-2 rounded-full bg-coral" />}
+              </button>
+            );
           })}
         </nav>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -2545,6 +3028,50 @@ export default function Home() {
       )}
 
       <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1180px] flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-24 sm:px-6 lg:grid lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)] lg:gap-5 lg:pt-28">
+        {/* Compact RPG Status Bar */}
+        <section aria-label="玩家状态概览" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line/80 bg-panel/90 px-4 py-2.5 shadow-soft lg:col-span-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="rounded-md border border-aqua/30 bg-aqua/15 px-2 py-0.5 text-xs font-bold tabular-nums text-aqua">
+                Lv.{characterProgress.level}
+              </span>
+              <span className="text-sm font-semibold text-slate-100">{characterProgress.title}</span>
+            </div>
+            <div className="hidden items-center gap-2 sm:flex">
+              <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
+                <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
+              </div>
+              <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelXp}/{characterProgress.nextLevelXp} XP</span>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
+              <Flame size={13} />{dailyStreak.currentStreak} 天连胜
+            </span>
+            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${idleTriggersToday === 0 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : "border-coral/30 bg-coral/10 text-coral"}`}>
+              <ShieldCheck size={13} />{idleTriggersToday === 0 ? "今日零闲置" : `自动游玩 ${idleTriggersToday} 次`}
+            </span>
+            {gameInventory?.lucky_dice_armed && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                <Dices size={12} />幸运骰子就绪
+              </span>
+            )}
+            {gameInventory?.double_charge_armed && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-300">
+                <Zap size={12} />双倍充能 +25%
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {yesterdayReport.hasAnyActivity && (
+              <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 text-xs font-semibold text-slate-300 transition hover:border-amber-400/45 hover:text-amber-300">
+                <Trophy size={13} />昨日 {yesterdayReport.grade} 级
+              </button>
+            )}
+            <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "quests" : "rpg"); scrollToSection("game-hall-section"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
+              <Gamepad2 size={14} />游戏大厅
+              {pendingGameRewardsCount > 0 && <span className="rounded-full bg-coral px-1.5 py-0.2 text-[10px] font-bold text-white">{pendingGameRewardsCount}</span>}
+            </button>
+          </div>
+        </section>
 
         {/* ===== Left Column ===== */}
         <section className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
@@ -2683,7 +3210,7 @@ export default function Home() {
           </Panel>
           </div>
 
-          <Panel id="timer-section" className={`order-1 scroll-mt-24 lg:order-1 ${desktopCorePanelHeight}`} title="成长时间" icon={<TreePine size={20} />}>
+          <Panel id="timer-section" className={`order-1 scroll-mt-24 lg:order-1 ${desktopCorePanelHeight.replace("lg:h-", "lg:min-h-")}`} title="成长时间" icon={<TreePine size={20} />}>
             {activeTimer?.kind === "activity" ? (
               <div className="timer-running flex flex-col gap-4 rounded-lg border border-aqua/35 bg-aqua/[0.07] p-5">
                 <div className="flex items-center justify-between gap-3">
@@ -2699,15 +3226,58 @@ export default function Home() {
                     <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
                   </div>
                 </div>
+                {(gameInventory?.lucky_dice_armed || gameInventory?.double_charge_armed || activeBoss) && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                    {gameInventory?.lucky_dice_armed && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-amber-300">
+                        <Dices size={12} />幸运骰子 · 保底70%分位
+                      </span>
+                    )}
+                    {gameInventory?.double_charge_armed && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2.5 py-0.5 text-fuchsia-300">
+                        <Zap size={12} />双倍充能 · 积分+25%
+                      </span>
+                    )}
+                    {activeBoss && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-coral/35 bg-coral/15 px-2.5 py-0.5 text-coral">
+                        <Swords size={12} />Boss：{activeBoss.title}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="rounded-lg border border-aqua/25 bg-canvas/45 px-3 py-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-aqua">
+                      心流连击：{flowBoostedRange.flow.name}
+                      {flowBoostedRange.flow.floorBoost > 0 && `（保底 +${Math.round(flowBoostedRange.flow.floorBoost * 100)}%）`}
+                    </span>
+                    <span className="tabular-nums text-slate-400">
+                      {flowBoostedRange.flow.nextStageSeconds
+                        ? `再专注 ${Math.ceil((flowBoostedRange.flow.nextStageSeconds - liveElapsedSeconds) / 60)} 分进「${flowBoostedRange.flow.nextStageName}」`
+                        : "已达巅峰保底"}
+                    </span>
+                  </div>
+                </div>
                 <FocusScoreControl value={focusScore} onChange={score => updateTimerScore("activity", score)} />
                 <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
                   <Metric label="分钟" value={formatMinutes(liveElapsedSeconds / 60)} />
                   <Metric label="积分" value={timerPreview.points.toFixed(1)} />
                   <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
                 </div>
-                <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                  <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
-                </button>
+                {activeBoss ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
+                      <Gift size={18} />{timerAction === "finishing" ? "开奖中..." : "仅开奖"}
+                    </button>
+                    <button disabled={timerAction !== null || gameBusyKey !== null} onClick={() => void slayBossAndFinishTimer()} className="flex h-14 items-center justify-center gap-1.5 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:brightness-110 active:scale-[0.985] disabled:opacity-55">
+                      <Swords size={18} />斩杀 Boss 并开奖
+                    </button>
+                  </div>
+                ) : (
+                  <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
+                    <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
+                  </button>
+                )}
               </div>
             ) : (
               growthCategories.length === 0 ? (
@@ -2811,12 +3381,50 @@ export default function Home() {
         <section className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
 
           <section id="checklist-section" className="order-5 scroll-mt-24 rounded-lg border border-line/90 bg-panel p-4 shadow-deep sm:p-5 lg:order-1">
-            {userId && <LifeChecklist key={userId} userId={userId} categories={growthCategories} timerBusy={Boolean(activeTimer || timerAction || saving)} onStart={async (kind, category) => {
-              const started = Boolean(await startTimer(kind, category, false));
-              if (started) scrollToSection("timer-section");
-              return started;
-            }} />}
+            {userId && <LifeChecklist
+              key={userId}
+              userId={userId}
+              categories={growthCategories}
+              timerBusy={Boolean(activeTimer || timerAction || saving)}
+              onItemsChange={setChecklistItemsSnapshot}
+              onStartBoss={handleStartBoss}
+              activeBossItemId={activeBoss?.checklistItemId ?? null}
+              onCompleteBoss={item => { void handleCompleteBoss(item); }}
+              onStart={async (kind, category) => {
+                const started = Boolean(await startTimer(kind, category, false));
+                if (started) scrollToSection("timer-section");
+                return started;
+              }}
+            />}
           </section>
+
+          <GameHall
+            activeTab={gameHallTab}
+            onTabChange={setGameHallTab}
+            gameSchemaReady={gameSchemaReady}
+            balanceMinutes={totals.balance}
+            character={characterProgress}
+            skills={skillTree}
+            streak={dailyStreak}
+            quests={dailyQuests}
+            claimedEventKeys={claimedGameEventKeys}
+            inventory={gameInventory}
+            wishes={gameWishes}
+            gameLedgerEvents={gameLedgerEvents}
+            checklistItems={checklistItemsSnapshot}
+            yesterdayReport={yesterdayReport}
+            idleTriggersToday={idleTriggersToday}
+            activeBoss={activeBoss}
+            busyKey={gameBusyKey}
+            onBuyItem={handleBuyItem}
+            onUseItem={handleUseItem}
+            onCreateWish={handleCreateWish}
+            onRedeemWish={handleRedeemWish}
+            onDeleteWish={handleDeleteWish}
+            onClaimQuest={handleClaimQuest}
+            onClaimZeroIdle={handleClaimZeroIdle}
+            onScrollToChecklist={() => scrollToSection("checklist-section")}
+          />
 
             <QuotaPanel
               balance={totals.balance}
@@ -3052,17 +3660,24 @@ export default function Home() {
 
         </section>
       </main>
-      <nav aria-label="手机快捷导航" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-panel/95 px-4 pt-2 shadow-[0_-10px_30px_rgb(0_0_0_/_0.18)] backdrop-blur-xl lg:hidden" style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}>
-        <div className="mx-auto grid max-w-sm grid-cols-4 gap-2">
+      <nav aria-label="手机快捷导航" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-panel/95 px-2 pt-2 shadow-[0_-10px_30px_rgb(0_0_0_/_0.18)] backdrop-blur-xl lg:hidden" style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}>
+        <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
           {([
             { key: "timer" as const, label: "计时", icon: Clock3, target: "timer-section" },
             { key: "time" as const, label: "时间", icon: Grid3X3, target: "time-section" },
             { key: "checklist" as const, label: "清单", icon: ListChecks, target: "checklist-section" },
+            { key: "hall" as const, label: "大厅", icon: Gamepad2, target: "game-hall-section", badge: pendingGameRewardsCount },
             { key: "data" as const, label: "数据", icon: BarChart3, target: "data-section" },
           ]).map(item => {
             const Icon = item.icon;
             const selected = activeSection === item.key;
-            return <button key={item.key} aria-current={selected ? "page" : undefined} onClick={() => scrollToSection(item.target, item.key === "data" ? () => setShowDashboard(true) : undefined)} className={`relative flex min-h-12 flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${selected ? "bg-aqua/10 text-aqua" : "text-slate-400 hover:bg-elevated hover:text-aqua"}`}><Icon size={18} /><span>{item.label}</span>{selected && <span className="absolute bottom-0 h-0.5 w-5 rounded-full bg-aqua" />}</button>;
+            return (
+              <button key={item.key} aria-current={selected ? "page" : undefined} onClick={() => scrollToSection(item.target, item.key === "data" ? () => setShowDashboard(true) : undefined)} className={`relative flex min-h-12 flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${selected ? "bg-aqua/10 text-aqua" : "text-slate-400 hover:bg-elevated hover:text-aqua"}`}>
+                <Icon size={18} /><span>{item.label}</span>
+                {Boolean(item.badge) && <span className="absolute right-3 top-2 h-2 w-2 rounded-full bg-coral" />}
+                {selected && <span className="absolute bottom-0 h-0.5 w-5 rounded-full bg-aqua" />}
+              </button>
+            );
           })}
         </div>
       </nav>

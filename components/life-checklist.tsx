@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, Gamepad2, ListChecks, Loader2, Pencil, Play, Plus, RefreshCw, ShoppingBag, Target, Trash2, Undo2, X, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, Gamepad2, ListChecks, Loader2, Pencil, Play, Plus, RefreshCw, ShoppingBag, Swords, Target, Trash2, Undo2, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { supabase } from "@/lib/supabase";
 import { CHECKLIST_CATEGORIES, checklistGroups, fetchChecklistItems, moveChecklistItemIds, validateChecklistDraft, type ChecklistCategory, type ChecklistDraft, type ChecklistItem } from "@/lib/checklist";
@@ -17,9 +17,22 @@ type Props = {
   categories: UserCategory[];
   timerBusy: boolean;
   onStart: (kind: TimerKind, category: string | null) => Promise<boolean>;
+  onItemsChange?: (items: ChecklistItem[]) => void;
+  onStartBoss?: (item: ChecklistItem, category: string) => Promise<boolean>;
+  activeBossItemId?: string | null;
+  onCompleteBoss?: (item: ChecklistItem) => void;
 };
 
-export function LifeChecklist({ userId, categories, timerBusy, onStart }: Props) {
+export function LifeChecklist({
+  userId,
+  categories,
+  timerBusy,
+  onStart,
+  onItemsChange,
+  onStartBoss,
+  activeBossItemId = null,
+  onCompleteBoss,
+}: Props) {
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [category, setCategory] = useState<ChecklistCategory>(CHECKLIST_CATEGORIES[0].key);
   const [title, setTitle] = useState("");
@@ -35,6 +48,12 @@ export function LifeChecklist({ userId, categories, timerBusy, onStart }: Props)
   const writing = useRef(false);
   const mounted = useRef(true);
   const titleInput = useRef<HTMLInputElement>(null);
+  const onItemsChangeRef = useRef(onItemsChange);
+  onItemsChangeRef.current = onItemsChange;
+
+  useEffect(() => {
+    onItemsChangeRef.current?.(items);
+  }, [items]);
 
   const refresh = useCallback(async () => {
     if (!supabase || writing.current) return;
@@ -134,17 +153,29 @@ export function LifeChecklist({ userId, categories, timerBusy, onStart }: Props)
   }
 
   function row(item: ChecklistItem, deleted = false, index = -1) {
-    return <li key={item.id} className="flex min-w-0 items-start gap-1 border-b border-line/60 py-2 last:border-0">
+    const isActiveBoss = Boolean(activeBossItemId && activeBossItemId === item.id && !item.completed_at);
+    return <li key={item.id} className={`flex min-w-0 items-start gap-1 border-b border-line/60 py-2 last:border-0 ${isActiveBoss ? "rounded-md bg-coral/[0.06] px-1.5" : ""}`}>
       {deleted ? <span className="flex h-10 w-10 shrink-0 items-center justify-center text-slate-500"><Trash2 size={17} /></span> : (
         <label className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center">
           <input type="checkbox" className="peer h-[18px] w-[18px] cursor-pointer accent-aqua" checked={Boolean(item.completed_at)} disabled={busy || sorting}
             aria-label={`${item.completed_at ? "恢复待办" : "完成"}：${item.title}`}
-            onChange={() => void save(item, { completed_at: item.completed_at ? null : new Date().toISOString() })} />
+            onChange={async () => {
+              const completing = !item.completed_at;
+              const ok = await save(item, { completed_at: completing ? new Date().toISOString() : null });
+              if (ok && completing && isActiveBoss) onCompleteBoss?.(item);
+            }} />
         </label>
       )}
       <div className="min-w-0 flex-1 py-2">
-        <button type="button" disabled={busy || deleted || sorting} onClick={() => { setError(""); setEditing(item); }}
-          className={`block w-full break-words text-left text-sm leading-6 [overflow-wrap:anywhere] ${item.completed_at ? "text-slate-500 line-through" : "text-slate-100"}`}>{item.title}</button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={busy || deleted || sorting} onClick={() => { setError(""); setEditing(item); }}
+            className={`min-w-0 break-words text-left text-sm leading-6 [overflow-wrap:anywhere] ${item.completed_at ? "text-slate-500 line-through" : "text-slate-100"}`}>{item.title}</button>
+          {isActiveBoss && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-coral/35 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold text-coral">
+              <Swords size={11} />Boss 讨伐中
+            </span>
+          )}
+        </div>
         {item.next_step && !item.completed_at && !deleted && <p className="mt-1 break-words text-xs leading-5 text-slate-500 [overflow-wrap:anywhere]">下一步 · {item.next_step}</p>}
         {deleted && <p className="mt-1 text-xs text-slate-500">{CHECKLIST_CATEGORIES.find(option => option.key === item.category)?.label}</p>}
         {item.completed_at && !deleted && <p className="mt-1 text-xs text-slate-500">{formatBusinessDate(item.completed_at, "month-day")} 完成</p>}
@@ -208,7 +239,7 @@ export function LifeChecklist({ userId, categories, timerBusy, onStart }: Props)
     }} onDelete={async () => {
       if (await save(editing, { deleted_at: new Date().toISOString() })) { setEditing(null); setNotice("已移入回收站"); }
     }} />}
-    {timing && <TimerPicker item={timing} categories={categories} disabled={timerBusy} onClose={() => setTiming(null)} onStart={onStart} />}
+    {timing && <TimerPicker item={timing} categories={categories} disabled={timerBusy} onClose={() => setTiming(null)} onStart={onStart} onStartBoss={onStartBoss} />}
   </>;
 }
 
@@ -239,10 +270,26 @@ function ChecklistEditor({ item, busy, error, onClose, onSave, onDelete }: { ite
   </ChecklistDialog>;
 }
 
-function TimerPicker({ item, categories, disabled, onClose, onStart }: { item: ChecklistItem; categories: UserCategory[]; disabled: boolean; onClose: () => void; onStart: Props["onStart"] }) {
+function TimerPicker({
+  item,
+  categories,
+  disabled,
+  onClose,
+  onStart,
+  onStartBoss,
+}: {
+  item: ChecklistItem;
+  categories: UserCategory[];
+  disabled: boolean;
+  onClose: () => void;
+  onStart: Props["onStart"];
+  onStartBoss?: Props["onStartBoss"];
+}) {
   const [selection, setSelection] = useState(item.category === "joy" ? "entertainment" : categories[0]?.id || "");
+  const [asBoss, setAsBoss] = useState(item.category === "focus" && Boolean(onStartBoss));
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const canBoss = item.category === "focus" && Boolean(onStartBoss) && selection !== "entertainment" && Boolean(selection);
   return <ChecklistDialog title="开始计时" busy={starting} onClose={onClose}>
     <p className="mb-4 break-words text-sm text-slate-300 [overflow-wrap:anywhere]">{item.title}</p>
     <form className="space-y-4" onSubmit={async event => {
@@ -251,7 +298,10 @@ function TimerPicker({ item, categories, disabled, onClose, onStart }: { item: C
       setStarting(true); setError("");
       try {
         const category = categories.find(option => option.id === selection);
-        if (await onStart(selection === "entertainment" ? "entertainment" : "activity", category?.name || null)) onClose();
+        const started = canBoss && asBoss && onStartBoss && category
+          ? await onStartBoss(item, category.name)
+          : await onStart(selection === "entertainment" ? "entertainment" : "activity", category?.name || null);
+        if (started) onClose();
         else setError("未能开始计时，请检查网络、时间余额或当前计时状态");
       } catch {
         setError("开始计时失败，请稍后重试");
@@ -260,8 +310,20 @@ function TimerPicker({ item, categories, disabled, onClose, onStart }: { item: C
       <label className="block space-y-2 text-xs text-slate-400"><span>计时项目</span><select required className={inputClass} value={selection} onChange={event => setSelection(event.target.value)}>
         <option disabled value="">选择项目</option>{categories.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}<option value="entertainment">游玩</option>
       </select></label>
+      {item.category === "focus" && onStartBoss && selection !== "entertainment" && (
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-coral/30 bg-coral/[0.07] px-3 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-coral">
+            <Swords size={15} />
+            <div>
+              <p className="font-semibold">作为 Boss 讨伐</p>
+              <p className="text-[11px] text-slate-400">完成任务额外掉落 +40 分钟宝箱</p>
+            </div>
+          </div>
+          <input type="checkbox" className="h-4 w-4 accent-coral" checked={asBoss} onChange={e => setAsBoss(e.target.checked)} />
+        </label>
+      )}
       {error && <p role="alert" className="text-sm text-coral">{error}</p>}
-      <button type="submit" disabled={starting || disabled || !selection} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-aqua text-sm font-semibold text-ink disabled:opacity-40"><Play size={16} />{starting ? "正在开始…" : disabled ? "已有计时进行中" : "开始"}</button>
+      <button type="submit" disabled={starting || disabled || !selection} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-aqua text-sm font-semibold text-ink disabled:opacity-40"><Play size={16} />{starting ? "正在开始…" : disabled ? "已有计时进行中" : canBoss && asBoss ? "发起 Boss 讨伐" : "开始"}</button>
     </form>
   </ChecklistDialog>;
 }

@@ -32,6 +32,9 @@ export type ActivityRecord = {
    entertainment_minutes_per_point?: number | null;
    duration_seconds?: number | null;
    record_kind?: CategoryKind;
+   is_crit?: boolean;
+   flow_stage?: number;
+   buff_applied?: string | null;
    created_at: string;
  };
  
@@ -108,3 +111,58 @@ export type UserSettings = {
  };
  
  export type Period = "week" | "month" | "year";
+
+ export type GameLedgerEventType =
+   | "quest_reward"
+   | "boss_reward"
+   | "zero_idle_reward"
+   | "shop_purchase"
+   | "wish_redeem";
+
+ export type GameLedgerEvent = {
+   id: string;
+   user_id?: string;
+   event_type: GameLedgerEventType;
+   event_key?: string | null;
+   title: string;
+   delta_minutes: number;
+   metadata?: Record<string, unknown>;
+   created_at: string;
+ };
+
+ export type GameItemKey = "streak_shield" | "lucky_dice" | "double_charge";
+
+ export type GameInventory = {
+   user_id: string;
+   streak_shields: number;
+   lucky_dice: number;
+   double_charge: number;
+   lucky_dice_armed: boolean;
+   double_charge_armed: boolean;
+   protected_dates: string[];
+   updated_at: string;
+ };
+
+ export type GameWish = {
+   id: string;
+   user_id?: string;
+   title: string;
+   cost_minutes: number;
+   checklist_item_id?: string | null;
+   redeemed_at?: string | null;
+   created_at: string;
+ };
+
+ export type IdleAutoTrigger = {
+   id: string;
+   user_id?: string;
+   business_date: string;
+   triggered_at: string;
+ };
+
+ export type ActiveBossTarget = {
+   checklistItemId: string;
+   title: string;
+   category: string;
+   startedAt: string;
+ };
