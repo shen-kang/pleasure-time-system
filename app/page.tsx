@@ -3041,7 +3041,7 @@ export default function Home() {
               <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
                 <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
               </div>
-              <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelXp}/{characterProgress.nextLevelXp} XP</span>
+              <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
             </div>
             <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
               <Flame size={13} />{dailyStreak.currentStreak} 天连胜

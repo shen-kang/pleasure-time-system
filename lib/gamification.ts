@@ -150,54 +150,74 @@ export function calculateFlowBoostedRange(
   };
 }
 
+export const EFFECTIVE_HOURS_PER_LEVEL = 10;
+export const POINTS_PER_EFFECTIVE_HOUR = 20;
+
 export type CharacterProgress = {
   totalXp: number;
+  totalEffectiveHours: number;
+  totalRawHours: number;
   level: number;
   title: string;
-  currentLevelXp: number;
-  nextLevelXp: number;
+  currentLevelHours: number;
+  nextLevelHours: number;
+  remainingHours: number;
   progressRatio: number;
 };
 
-export function xpRequiredForLevel(level: number): number {
-  const safeLevel = Math.max(1, Math.floor(level));
-  return Math.round(80 * Math.pow(safeLevel, 1.25));
+export function recordEffectiveHours(
+  record: Pick<ActivityRecord, "points" | "record_kind">,
+): number {
+  if (record.record_kind === "neutral") return 0;
+  const pts = Number(record.points);
+  if (!Number.isFinite(pts) || pts <= 0) return 0;
+  return pts / POINTS_PER_EFFECTIVE_HOUR;
 }
 
 export function characterTitleForLevel(level: number): string {
-  if (level >= 40) return "传奇玩家";
-  if (level >= 25) return "时间架构师";
-  if (level >= 15) return "心流大师";
-  if (level >= 8) return "自律行者";
-  if (level >= 4) return "专注学徒";
+  if (level >= 100) return "传奇掌控者";
+  if (level >= 50) return "时间架构师";
+  if (level >= 25) return "心流大师";
+  if (level >= 10) return "自律行者";
+  if (level >= 5) return "专注学徒";
   return "见习玩家";
+}
+
+function computeFixedHourLevel(rawEffectiveHours: number) {
+  const safeHours = Math.max(0, Number.isFinite(rawEffectiveHours) ? rawEffectiveHours : 0);
+  const level = Math.floor(safeHours / EFFECTIVE_HOURS_PER_LEVEL + 1e-9) + 1;
+  const remainder = Math.max(0, safeHours - (level - 1) * EFFECTIVE_HOURS_PER_LEVEL);
+  const currentLevelHours = Number(remainder.toFixed(1));
+  const remainingHours = Number(Math.max(0, EFFECTIVE_HOURS_PER_LEVEL - remainder).toFixed(1));
+  return {
+    level,
+    currentLevelHours,
+    nextLevelHours: EFFECTIVE_HOURS_PER_LEVEL,
+    remainingHours,
+    progressRatio: Math.min(1, Math.max(0, remainder / EFFECTIVE_HOURS_PER_LEVEL)),
+  };
 }
 
 export function calculateCharacterProgress(records: ActivityRecord[]): CharacterProgress {
   let totalXp = 0;
+  let totalEffectiveHoursRaw = 0;
+  let totalRawHours = 0;
   for (const record of records) {
     if (record.record_kind === "neutral") continue;
     const pts = Number(record.points);
     if (Number.isFinite(pts) && pts > 0) totalXp += pts;
-  }
-  totalXp = Number(totalXp.toFixed(1));
-
-  let level = 1;
-  let remaining = totalXp;
-  let needed = xpRequiredForLevel(level);
-  while (remaining >= needed && level < 999) {
-    remaining -= needed;
-    level += 1;
-    needed = xpRequiredForLevel(level);
+    totalEffectiveHoursRaw += recordEffectiveHours(record);
+    const hrs = Number(record.decimal_hours);
+    if (Number.isFinite(hrs) && hrs > 0) totalRawHours += hrs;
   }
 
+  const levelInfo = computeFixedHourLevel(totalEffectiveHoursRaw);
   return {
-    totalXp,
-    level,
-    title: characterTitleForLevel(level),
-    currentLevelXp: Number(remaining.toFixed(1)),
-    nextLevelXp: needed,
-    progressRatio: needed > 0 ? Math.min(1, Math.max(0, remaining / needed)) : 1,
+    totalXp: Number(totalXp.toFixed(1)),
+    totalEffectiveHours: Number(totalEffectiveHoursRaw.toFixed(1)),
+    totalRawHours: Number(totalRawHours.toFixed(1)),
+    ...levelInfo,
+    title: characterTitleForLevel(levelInfo.level),
   };
 }
 
@@ -206,64 +226,60 @@ export type SkillNode = {
   color: string;
   totalPoints: number;
   totalHours: number;
+  effectiveHours: number;
   level: number;
-  currentLevelXp: number;
-  nextLevelXp: number;
+  currentLevelHours: number;
+  nextLevelHours: number;
+  remainingHours: number;
   progressRatio: number;
   radarScore: number;
 };
-
-export function skillXpRequiredForLevel(level: number): number {
-  const safeLevel = Math.max(1, Math.floor(level));
-  return Math.round(35 * Math.pow(safeLevel, 1.2));
-}
 
 export function calculateSkillTree(
   records: ActivityRecord[],
   categories: UserCategory[],
 ): SkillNode[] {
   const colorMap = new Map<string, string>();
-  const totals = new Map<string, { points: number; hours: number }>();
+  const totals = new Map<string, { points: number; hours: number; effectiveHours: number }>();
 
   for (const cat of categories) {
     if (cat.kind === "neutral" || cat.archived_at) continue;
     colorMap.set(cat.name, cat.color);
-    totals.set(cat.name, { points: 0, hours: 0 });
+    totals.set(cat.name, { points: 0, hours: 0, effectiveHours: 0 });
   }
 
   for (const record of records) {
     if (record.record_kind === "neutral" || !record.category) continue;
-    const prev = totals.get(record.category) || { points: 0, hours: 0 };
+    const prev = totals.get(record.category) || { points: 0, hours: 0, effectiveHours: 0 };
     const pts = Math.max(0, Number(record.points) || 0);
     const hrs = Math.max(0, Number(record.decimal_hours) || 0);
-    totals.set(record.category, { points: prev.points + pts, hours: prev.hours + hrs });
+    const eff = recordEffectiveHours(record);
+    totals.set(record.category, {
+      points: prev.points + pts,
+      hours: prev.hours + hrs,
+      effectiveHours: prev.effectiveHours + eff,
+    });
   }
 
-  const maxPoints = Math.max(1, ...Array.from(totals.values()).map(v => v.points));
+  const maxEffectiveHours = Math.max(1, ...Array.from(totals.values()).map(v => v.effectiveHours));
 
   return Array.from(totals.entries())
     .map(([name, stat]) => {
-      let level = 1;
-      let remaining = stat.points;
-      let needed = skillXpRequiredForLevel(level);
-      while (remaining >= needed && level < 999) {
-        remaining -= needed;
-        level += 1;
-        needed = skillXpRequiredForLevel(level);
-      }
+      const levelInfo = computeFixedHourLevel(stat.effectiveHours);
+      const radarScore = stat.effectiveHours > 0
+        ? Math.max(15, Math.round((Math.log1p(stat.effectiveHours) / Math.log1p(maxEffectiveHours)) * 100))
+        : 5;
       return {
         name,
         color: colorMap.get(name) || "#42C7BA",
         totalPoints: Number(stat.points.toFixed(1)),
-        totalHours: Number(stat.hours.toFixed(2)),
-        level,
-        currentLevelXp: Number(remaining.toFixed(1)),
-        nextLevelXp: needed,
-        progressRatio: needed > 0 ? Math.min(1, Math.max(0, remaining / needed)) : 1,
-        radarScore: stat.points > 0 ? Math.max(12, Math.round((stat.points / maxPoints) * 100)) : 5,
+        totalHours: Number(stat.hours.toFixed(1)),
+        effectiveHours: Number(stat.effectiveHours.toFixed(1)),
+        ...levelInfo,
+        radarScore,
       };
     })
-    .sort((a, b) => b.totalPoints - a.totalPoints || a.name.localeCompare(b.name, "zh-CN"));
+    .sort((a, b) => b.effectiveHours - a.effectiveHours || a.name.localeCompare(b.name, "zh-CN"));
 }
 
 export type DailyStreakSummary = {

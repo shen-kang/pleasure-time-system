@@ -120,6 +120,8 @@ export function GameHall({
     subject: skill.name,
     value: skill.radarScore,
     hours: skill.totalHours,
+    effectiveHours: skill.effectiveHours,
+    level: skill.level,
   }));
 
   async function handleWishSubmit(event: FormEvent) {
@@ -227,13 +229,14 @@ export function GameHall({
                   <span className="text-sm font-semibold text-slate-100">{character.title}</span>
                 </div>
                 <p className="mt-1 text-xs text-slate-400">
-                  累计成长 XP <span className="font-semibold tabular-nums text-slate-200">{character.totalXp}</span>
+                  累计有效成长 <span className="font-semibold tabular-nums text-slate-200">{character.totalEffectiveHours} 小时</span>
+                  <span className="ml-1.5 text-slate-500">（实计 {character.totalRawHours}h · 每 10 有效h升 1 级）</span>
                 </p>
               </div>
               <div className="text-right text-xs tabular-nums text-slate-400">
-                <p>距下一级</p>
+                <p>还差 {character.remainingHours} 有效h</p>
                 <p className="font-semibold text-aqua">
-                  {character.currentLevelXp} / {character.nextLevelXp} XP
+                  {character.currentLevelHours} / {character.nextLevelHours} 小时
                 </p>
               </div>
             </div>
@@ -321,8 +324,8 @@ export function GameHall({
                         borderRadius: 8,
                       }}
                       formatter={(val: number, _name, item) => [
-                        `${val} 能力值 (${item.payload.hours} 小时)`,
-                        "技能强度",
+                        `${item.payload.effectiveHours} 有效h · Lv.${item.payload.level}（实计 ${item.payload.hours}h · 强度 ${val}）`,
+                        "技能熟练度",
                       ]}
                     />
                     <Radar
@@ -356,7 +359,7 @@ export function GameHall({
                         </span>
                       </div>
                       <span className="shrink-0 tabular-nums text-slate-400">
-                        {skill.totalHours}h · {skill.totalPoints} XP
+                        {skill.effectiveHours} 有效h · 实计 {skill.totalHours}h
                       </span>
                     </div>
                     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-elevated">
