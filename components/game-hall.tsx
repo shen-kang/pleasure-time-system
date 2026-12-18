@@ -196,7 +196,7 @@ export function GameHall({
   return (
     <section
       id="game-hall-section"
-      className="order-4 scroll-mt-24 rounded-lg border border-line/90 bg-panel p-4 shadow-deep sm:p-5 lg:order-2"
+      className="surface-card scroll-mt-24 p-4 sm:p-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">

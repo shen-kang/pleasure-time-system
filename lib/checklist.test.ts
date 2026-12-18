@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checklistGroups, checklistRestoreRows, fetchChecklistItems, moveChecklistItemIds, validateChecklistDraft, type ChecklistItem } from "./checklist";
+import { checklistGroups, checklistRestoreRows, checklistRewardEventKey, fetchChecklistItems, moveChecklistItemIds, validateChecklistDraft, type ChecklistItem } from "./checklist";
 import { backupRecordCount, createPleasureBackup, parsePleasureBackup } from "./backup";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -99,4 +99,25 @@ test("checklist fetching paginates all items and scopes each page to its owner",
   const client = { from(table: string) { assert.equal(table, "life_checklist_items"); return query; } } as unknown as SupabaseClient;
   assert.equal((await fetchChecklistItems(client, "owner")).length, 1001);
   assert.deepEqual(offsets, [0, 500, 1000]);
+});
+
+test("checklist reward_minutes validates bounds, defaults to 0, and round-trips through backup", () => {
+  assert.equal(validateChecklistDraft({ ...item }).reward_minutes, 0);
+  assert.equal(validateChecklistDraft({ ...item, reward_minutes: 25 }).reward_minutes, 25);
+  assert.throws(() => validateChecklistDraft({ ...item, reward_minutes: -5 }));
+  assert.throws(() => validateChecklistDraft({ ...item, reward_minutes: 300 }));
+  assert.equal(checklistRewardEventKey(item.id), `checklist-${item.id}`);
+
+  const rewarded = { ...item, reward_minutes: 30 };
+  const backup = createPleasureBackup({
+    activityRecords: [],
+    entertainmentSpends: [],
+    categories: [],
+    goalRewards: [],
+    settings: null,
+    checklistItems: [rewarded],
+  });
+  const parsed = parsePleasureBackup(JSON.stringify(backup));
+  assert.equal(parsed.data.checklistItems?.[0].reward_minutes, 30);
+  assert.equal(checklistRestoreRows(parsed.data.checklistItems!, "owner")[0].reward_minutes, 30);
 });

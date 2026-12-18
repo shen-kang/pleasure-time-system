@@ -3,51 +3,51 @@
 @tailwind utilities;
 
 :root {
-  --canvas-rgb: 13 15 14;
-  --panel-rgb: 21 24 23;
-  --elevated-rgb: 32 36 33;
-  --ink-rgb: 16 19 18;
-  --line-rgb: 52 57 54;
-  --aqua-rgb: 66 199 186;
-  --coral-rgb: 255 118 100;
-  --gold-rgb: 229 192 94;
+  --canvas-rgb: 10 13 13;
+  --panel-rgb: 18 22 22;
+  --elevated-rgb: 28 33 32;
+  --ink-rgb: 12 16 15;
+  --line-rgb: 46 53 51;
+  --aqua-rgb: 56 208 194;
+  --coral-rgb: 255 114 98;
+  --gold-rgb: 245 196 81;
   --slate-50-rgb: 248 250 249;
-  --slate-100-rgb: 238 242 239;
-  --slate-200-rgb: 226 232 228;
-  --slate-300-rgb: 209 213 211;
-  --slate-400-rgb: 156 163 159;
-  --slate-500-rgb: 107 114 110;
-  --slate-600-rgb: 75 83 79;
-  --slate-700-rgb: 61 68 64;
-  --chart-grid-rgb: 42 47 44;
-  --chart-axis-rgb: 69 75 71;
-  --shadow-soft: 0 8px 22px rgb(0 0 0 / 0.2);
-  --shadow-deep: 0 18px 48px rgb(0 0 0 / 0.22);
+  --slate-100-rgb: 240 245 243;
+  --slate-200-rgb: 224 231 228;
+  --slate-300-rgb: 201 210 207;
+  --slate-400-rgb: 150 161 157;
+  --slate-500-rgb: 106 117 113;
+  --slate-600-rgb: 74 84 80;
+  --slate-700-rgb: 58 67 63;
+  --chart-grid-rgb: 38 45 43;
+  --chart-axis-rgb: 72 80 77;
+  --shadow-soft: 0 8px 24px rgb(0 0 0 / 0.24);
+  --shadow-deep: 0 20px 54px rgb(0 0 0 / 0.32);
   color-scheme: dark;
   background: rgb(var(--canvas-rgb));
 }
 
 :root[data-theme="light"] {
-  --canvas-rgb: 244 247 245;
+  --canvas-rgb: 242 246 245;
   --panel-rgb: 255 255 255;
-  --elevated-rgb: 237 242 239;
-  --ink-rgb: 21 29 26;
-  --line-rgb: 211 220 215;
-  --aqua-rgb: 18 163 151;
-  --coral-rgb: 224 83 65;
-  --gold-rgb: 168 116 25;
-  --slate-50-rgb: 20 28 25;
-  --slate-100-rgb: 28 36 33;
-  --slate-200-rgb: 45 55 51;
-  --slate-300-rgb: 65 76 71;
-  --slate-400-rgb: 91 103 97;
-  --slate-500-rgb: 116 128 122;
-  --slate-600-rgb: 144 155 149;
-  --slate-700-rgb: 166 176 171;
-  --chart-grid-rgb: 220 228 223;
-  --chart-axis-rgb: 174 185 179;
-  --shadow-soft: 0 8px 22px rgb(28 47 39 / 0.08);
-  --shadow-deep: 0 18px 48px rgb(28 47 39 / 0.1);
+  --elevated-rgb: 237 242 240;
+  --ink-rgb: 17 26 23;
+  --line-rgb: 213 222 218;
+  --aqua-rgb: 14 159 148;
+  --coral-rgb: 226 82 64;
+  --gold-rgb: 180 120 18;
+  --slate-50-rgb: 18 27 24;
+  --slate-100-rgb: 24 34 31;
+  --slate-200-rgb: 43 54 50;
+  --slate-300-rgb: 66 78 73;
+  --slate-400-rgb: 92 105 100;
+  --slate-500-rgb: 118 131 126;
+  --slate-600-rgb: 148 160 155;
+  --slate-700-rgb: 174 185 180;
+  --chart-grid-rgb: 222 230 226;
+  --chart-axis-rgb: 172 184 179;
+  --shadow-soft: 0 8px 24px rgb(24 46 39 / 0.07);
+  --shadow-deep: 0 18px 46px rgb(24 46 39 / 0.09);
   color-scheme: light;
 }
 
@@ -65,12 +65,41 @@ body {
   min-height: 100%;
   margin: 0;
   background:
-    linear-gradient(180deg, rgb(var(--aqua-rgb) / 0.055) 0, transparent 24rem),
-    linear-gradient(90deg, rgb(var(--coral-rgb) / 0.02) 0, transparent 50%),
+    radial-gradient(64rem 34rem at 12% -6%, rgb(var(--aqua-rgb) / 0.095), transparent 62%),
+    radial-gradient(52rem 30rem at 92% 4%, rgb(var(--coral-rgb) / 0.055), transparent 60%),
+    radial-gradient(40rem 26rem at 52% 0%, rgb(var(--gold-rgb) / 0.04), transparent 65%),
     rgb(var(--canvas-rgb));
   color: rgb(var(--slate-100-rgb));
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", sans-serif;
   overflow-x: hidden;
+}
+
+.surface-card {
+  border: 1px solid rgb(var(--line-rgb) / 0.85);
+  border-radius: 1rem;
+  background: rgb(var(--panel-rgb) / 0.94);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045), var(--shadow-deep);
+}
+
+:root[data-theme="light"] .surface-card {
+  background: rgb(var(--panel-rgb));
+  box-shadow: var(--shadow-soft);
+}
+
+.deck-hero-card {
+  border: 1px solid rgb(var(--line-rgb) / 0.85);
+  border-radius: 1.125rem;
+  background:
+    linear-gradient(135deg, rgb(var(--aqua-rgb) / 0.06), transparent 45%, rgb(var(--coral-rgb) / 0.045)),
+    rgb(var(--panel-rgb) / 0.96);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), var(--shadow-deep);
+}
+
+:root[data-theme="light"] .deck-hero-card {
+  background:
+    linear-gradient(135deg, rgb(var(--aqua-rgb) / 0.055), transparent 48%, rgb(var(--coral-rgb) / 0.04)),
+    rgb(var(--panel-rgb));
+  box-shadow: var(--shadow-soft);
 }
 
 button,
@@ -230,36 +259,36 @@ input:focus-visible {
 
 .icon-button {
   display: flex;
-  height: 2.5rem;
-  width: 2.5rem;
+  height: 2.35rem;
+  width: 2.35rem;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgb(var(--line-rgb));
-  border-radius: 0.5rem;
-  background: rgb(var(--elevated-rgb));
+  border: 1px solid rgb(var(--line-rgb) / 0.85);
+  border-radius: 0.75rem;
+  background: rgb(var(--elevated-rgb) / 0.8);
   color: rgb(var(--slate-300-rgb));
 }
 
 .icon-button:hover {
-  border-color: rgb(var(--slate-500-rgb));
-  background: rgb(var(--line-rgb));
+  border-color: rgb(var(--aqua-rgb) / 0.45);
+  background: rgb(var(--elevated-rgb));
   color: rgb(var(--slate-100-rgb));
 }
 
 .primary-button {
   display: flex;
-  height: 3.5rem;
+  height: 3.35rem;
   width: 100%;
   align-items: center;
   justify-content: center;
   gap: 0.625rem;
-  border: 1px solid rgb(var(--aqua-rgb) / 0.35);
-  border-radius: 0.5rem;
-  background: rgb(var(--aqua-rgb));
+  border: 1px solid rgb(var(--aqua-rgb) / 0.4);
+  border-radius: 0.875rem;
+  background: linear-gradient(180deg, rgb(var(--aqua-rgb)), color-mix(in srgb, rgb(var(--aqua-rgb)) 88%, black));
   color: rgb(var(--ink-rgb));
-  font-size: 1rem;
+  font-size: 0.975rem;
   font-weight: 700;
-  box-shadow: 0 10px 26px rgb(var(--aqua-rgb) / 0.16);
+  box-shadow: 0 12px 28px rgb(var(--aqua-rgb) / 0.22);
 }
 
 .primary-button:hover {

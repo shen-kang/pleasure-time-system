@@ -4,7 +4,7 @@ import { parseISO } from "date-fns";
 import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
 import { GameHall, type GameHallTab, type SynergyClaimTarget } from "@/components/game-hall";
-import { checklistRestoreRows, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
+import { checklistRestoreRows, checklistRewardEventKey, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
 import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Swords, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -350,7 +350,7 @@ type MetricExplanation = {
   details: string[];
 };
 
-type NavigationSection = "timer" | "time" | "data" | "checklist" | "hall";
+type NavigationSection = "workspace" | "checklist" | "hall" | "timeline" | "data";
 
 type ToastState = {
   msg: string;
@@ -567,8 +567,6 @@ export default function Home() {
   const [syncState, setSyncState] = useState<"cloud" | "local">("local");
   const [showCatModal, setShowCatModal] = useState(false);
   const [showLongGoals, setShowLongGoals] = useState(false);
-  const [showGoalPanel, setShowGoalPanel] = useState(false);
-  const [showDashboard, setShowDashboard] = useState(false);
   const [newCatName, setNewCatName] = useState("");
   const [newCatColor, setNewCatColor] = useState<string>(colorPalette[0]);
   const [newNeutralName, setNewNeutralName] = useState("");
@@ -611,7 +609,9 @@ export default function Home() {
   const [newRecordCelebration, setNewRecordCelebration] = useState<NewRecordCelebration | null>(null);
   const [pendingRecordCelebration, setPendingRecordCelebration] = useState<NewRecordCelebration | null>(null);
   const [metricExplanation, setMetricExplanation] = useState<MetricExplanation | null>(null);
-  const [activeSection, setActiveSection] = useState<NavigationSection>("timer");
+  const [activeSection, setActiveSection] = useState<NavigationSection>("workspace");
+  const [timerConsoleTab, setTimerConsoleTab] = useState<TimerKind>("activity");
+  const [mobileReviewTab, setMobileReviewTab] = useState<"timeline" | "data" | "goals">("timeline");
   const [backupPreview, setBackupPreview] = useState<PleasureBackup | null>(null);
   const [backupError, setBackupError] = useState("");
   const [backupBusy, setBackupBusy] = useState<"export" | "restore" | null>(null);
@@ -1010,34 +1010,6 @@ export default function Home() {
     }
   }, []);
 
-  useEffect(() => {
-    let frame = 0;
-    const updateActiveSection = () => {
-      const timerSection = document.getElementById("timer-section");
-      const hallSection = document.getElementById("game-hall-section");
-      const timeSection = document.getElementById(window.matchMedia("(min-width: 1024px)").matches ? "timeline-section" : "time-section");
-      const dataSection = document.getElementById("data-section");
-      if (!timerSection || !timeSection || !dataSection) return;
-      const focusLine = window.scrollY + Math.min(180, window.innerHeight * 0.28);
-      const dataTop = dataSection.getBoundingClientRect().top + window.scrollY;
-      const hallTop = hallSection ? hallSection.getBoundingClientRect().top + window.scrollY : Infinity;
-      const timeTop = timeSection.getBoundingClientRect().top + window.scrollY;
-      setActiveSection(dataTop <= focusLine ? "data" : hallTop <= focusLine ? "hall" : timeTop <= focusLine ? "time" : "timer");
-    };
-    const scheduleUpdate = () => {
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(updateActiveSection);
-    };
-    updateActiveSection();
-    window.addEventListener("scroll", scheduleUpdate, { passive: true });
-    window.addEventListener("resize", scheduleUpdate);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", scheduleUpdate);
-      window.removeEventListener("resize", scheduleUpdate);
-    };
-  }, []);
-
   // ---------- calculations ----------
   const totals = useMemo(() => {
     const activityEarned = records
@@ -1260,14 +1232,6 @@ export default function Home() {
       };
     });
   }, [goalRewards, liveActivityPoints, records, rewardRateMax, rewardRateMin, timerNow, totals.todayPoints]);
-  const nearbyLongGoalCount = goalProgress.filter(goal =>
-    (goal.type === "rolling7" || goal.type === "rolling30")
-    && goal.targetPoints - goal.currentPoints <= 100
-  ).length;
-  const desktopCorePanelHeight = activeTimer?.kind === "activity"
-    ? nearbyLongGoalCount >= 2 ? "lg:h-[40rem]" : "lg:h-[33rem]"
-    : "";
-
   const todayQuotaFlow = useMemo(() => {
     const activityEarned = records
       .filter(record => record.record_kind !== "neutral" && isSameBusinessDay(record.created_at, timerNow))
@@ -2110,7 +2074,7 @@ export default function Home() {
   }
 
   async function claimGameLedgerReward(
-    eventType: "quest_reward" | "boss_reward" | "zero_idle_reward" | "synergy_reward",
+    eventType: "quest_reward" | "boss_reward" | "zero_idle_reward" | "synergy_reward" | "checklist_reward",
     eventKey: string,
     title: string,
     minutes: number,
@@ -2210,9 +2174,34 @@ export default function Home() {
     );
   }
 
+  async function handleChecklistItemCompleted(item: ChecklistItem) {
+    const isBoss = Boolean(activeBoss && activeBoss.checklistItemId === item.id);
+    const rewardMins = Math.max(0, Number(item.reward_minutes || 0));
+    if (rewardMins > 0) {
+      const evKey = checklistRewardEventKey(item.id);
+      if (!claimedGameEventKeys.has(evKey)) {
+        if (!gameSchemaReady) {
+          showToast(`🎁 完成「${item.title}」（升级数据库后将自动入账 +${formatMinutes(rewardMins)} 分钟娱乐时间）`);
+        } else {
+          await claimGameLedgerReward(
+            "checklist_reward",
+            evKey,
+            `完成任务：${item.title}`,
+            rewardMins,
+            { checklist_item_id: item.id, category: item.category },
+          );
+        }
+      }
+    }
+    if (isBoss) {
+      await handleCompleteBoss(item);
+    }
+  }
+
   async function slayBossAndFinishTimer() {
     if (!activeBoss || !supabase || !userId) return;
     const target = activeBoss;
+    const matchedItem = checklistItemsSnapshot.find(row => row.id === target.checklistItemId);
     const nowIso = new Date().toISOString();
     const { error } = await supabase
       .from("life_checklist_items")
@@ -2225,6 +2214,16 @@ export default function Home() {
     setActiveBoss(null);
     if (typeof window !== "undefined") window.localStorage.removeItem(activeBossStoragePrefix + userId);
     if (gameSchemaReady) {
+      const taskReward = Math.max(0, Number(matchedItem?.reward_minutes || 0));
+      if (taskReward > 0 && !claimedGameEventKeys.has(checklistRewardEventKey(target.checklistItemId))) {
+        await claimGameLedgerReward(
+          "checklist_reward",
+          checklistRewardEventKey(target.checklistItemId),
+          `完成任务：${target.title}`,
+          taskReward,
+          { checklist_item_id: target.checklistItemId, category: matchedItem?.category || "focus" },
+        );
+      }
       await claimGameLedgerReward(
         "boss_reward",
         `boss-${target.checklistItemId}`,
@@ -2833,25 +2832,50 @@ export default function Home() {
    router.replace("/login");
  }
 
+  useEffect(() => {
+    if (activeTimer) setTimerConsoleTab(activeTimer.kind);
+  }, [activeTimer]);
+
+  useEffect(() => {
+    if (!userId || !supabase) return;
+    let cancelled = false;
+    void fetchChecklistItems(supabase, userId)
+      .then(rows => { if (!cancelled) setChecklistItemsSnapshot(rows); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  function navigateToView(view: NavigationSection, options?: { mobileSubTab?: "timeline" | "data" | "goals"; scrollTop?: boolean }) {
+    const isDesktop = typeof window !== "undefined" && window.innerWidth >= 1024;
+    const resolvedView: NavigationSection = isDesktop && view === "checklist" ? "workspace" : view;
+    setActiveSection(resolvedView);
+    if (options?.mobileSubTab) setMobileReviewTab(options.mobileSubTab);
+    if (options?.scrollTop !== false && typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    }
+  }
+
   function scrollToSection(id: string, expand?: () => void) {
-    setActiveSection(
-      id === "timer-section"
-        ? "timer"
-        : id === "data-section"
-          ? "data"
-          : id === "checklist-section"
-            ? "checklist"
-            : id === "game-hall-section"
-              ? "hall"
-              : "time",
-    );
     expand?.();
-    window.requestAnimationFrame(() => {
-      const section = document.getElementById(id);
-      if (!section) return;
-      const top = section.getBoundingClientRect().top + window.scrollY - 88;
-      window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-    });
+    if (id === "game-hall-section") {
+      navigateToView("hall");
+      return;
+    }
+    if (id === "checklist-section") {
+      navigateToView("checklist");
+      return;
+    }
+    if (id === "data-section") {
+      navigateToView("data", { mobileSubTab: "data" });
+      return;
+    }
+    if (id === "timeline-section") {
+      navigateToView("timeline", { mobileSubTab: "timeline" });
+      return;
+    }
+    navigateToView("workspace");
   }
 
   function chooseHistoricalDate(value: string) {
@@ -3144,51 +3168,113 @@ export default function Home() {
       )}
 
       {/* Top bar */}
-      <header className="safe-top fixed left-0 right-0 top-0 z-50 flex items-center justify-between border-b border-line/70 bg-canvas/90 px-4 py-2 backdrop-blur-xl sm:px-6">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua">
-            <Gamepad2 size={20} />
-          </div>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-100">人生游戏系统</p>
-            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
-              <span className={`h-1.5 w-1.5 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
-              <span className="sm:hidden">{syncState === "cloud" ? "云端" : "本地"}</span>
-              <span className="hidden truncate sm:inline">{userEmail}</span>
+      <header className="safe-top fixed left-0 right-0 top-0 z-50 border-b border-line/70 bg-canvas/85 backdrop-blur-xl">
+        <div className="mx-auto flex w-full max-w-[1280px] items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => navigateToView("workspace")}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-aqua/30 bg-aqua/15 text-aqua shadow-soft transition hover:brightness-110"
+              aria-label="回到专注工作台"
+            >
+              <Gamepad2 size={20} />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <p className="truncate text-sm font-bold tracking-tight text-slate-100">人生游戏</p>
+                <span className="hidden rounded-md border border-aqua/25 bg-aqua/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-aqua sm:inline-block">
+                  Lv.{characterProgress.level}
+                </span>
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+                <span className={`h-1.5 w-1.5 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
+                <span className="sm:hidden">{syncState === "cloud" ? "云同步" : "本地"}</span>
+                <span className="hidden truncate sm:inline">{userEmail || "云端实时同步"}</span>
+              </div>
             </div>
-          </div>
-        </div>
-        <nav aria-label="电脑快捷导航" className="absolute left-1/2 hidden -translate-x-1/2 grid-cols-5 rounded-lg border border-line bg-elevated/90 p-1 lg:grid">
-          {([
-            { key: "timer" as const, label: "计时", icon: Clock3, target: "timer-section" },
-            { key: "time" as const, label: "时间", icon: Grid3X3, target: "time-section" },
-            { key: "checklist" as const, label: "清单", icon: ListChecks, target: "checklist-section" },
-            { key: "hall" as const, label: "大厅", icon: Gamepad2, target: "game-hall-section", badge: pendingGameRewardsCount },
-            { key: "data" as const, label: "数据", icon: BarChart3, target: "data-section" },
-          ]).map(item => {
-            const Icon = item.icon;
-            const selected = activeSection === item.key;
-            return (
-              <button key={item.key} aria-current={selected ? "page" : undefined} onClick={() => scrollToSection(item.target, item.key === "data" ? () => setShowDashboard(true) : undefined)} className={`relative flex h-9 min-w-20 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-semibold transition ${selected ? "bg-panel text-aqua shadow-soft" : "text-slate-500 hover:text-slate-200"}`}>
-                <Icon size={15} /><span>{item.label}</span>
-                {Boolean(item.badge) && <span className="h-2 w-2 rounded-full bg-coral" />}
+
+            {activeTimer && (
+              <button
+                type="button"
+                onClick={() => navigateToView("workspace")}
+                className={`ml-1 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums transition hover:brightness-110 ${
+                  activeTimer.kind === "entertainment"
+                    ? "border-coral/40 bg-coral/15 text-coral"
+                    : activeTimer.kind === "neutral"
+                      ? "border-indigo-400/40 bg-indigo-400/15 text-indigo-300"
+                      : "border-aqua/40 bg-aqua/15 text-aqua"
+                }`}
+              >
+                <span className="timer-dot h-2 w-2 rounded-full bg-current" />
+                <span className="max-w-[5.5rem] truncate sm:max-w-[7rem]">{activeTimer.category || "游玩"}</span>
+                <span>{formatElapsed(liveElapsedSeconds)}</span>
               </button>
-            );
-          })}
-        </nav>
-        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          <button aria-label="刷新数据" title="刷新数据" onClick={() => window.location.reload()} className="icon-button">
-            <RefreshCw size={18} />
-          </button>
-          <button aria-label={theme === "dark" ? "切换到白天模式" : "切换到黑夜模式"} title={theme === "dark" ? "白天模式" : "黑夜模式"} onClick={handleThemeToggle} className="icon-button">
-            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
-          <button aria-label="个人设置" title="个人设置" onClick={() => setShowCatModal(true)} className="icon-button">
-            <Settings size={18} />
-          </button>
-          <button aria-label="退出登录" title="退出登录" onClick={handleLogout} className="icon-button">
-            <LogOut size={18} />
-          </button>
+            )}
+          </div>
+
+          <nav aria-label="电脑工作台导航" className="hidden items-center gap-1 rounded-xl border border-line/80 bg-elevated/85 p-1 lg:flex">
+            {([
+              { key: "workspace" as const, label: "工作台", icon: Clock3 },
+              { key: "hall" as const, label: "游戏大厅", icon: Gamepad2, badge: pendingGameRewardsCount },
+              { key: "timeline" as const, label: "时间轨迹", icon: Route },
+              { key: "data" as const, label: "数据洞察", icon: BarChart3 },
+            ]).map(item => {
+              const Icon = item.icon;
+              const selected =
+                item.key === "workspace"
+                  ? activeSection === "workspace" || activeSection === "checklist"
+                  : activeSection === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => navigateToView(item.key)}
+                  className={`relative flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition ${
+                    selected
+                      ? "bg-panel text-aqua shadow-soft"
+                      : "text-slate-400 hover:text-slate-100"
+                  }`}
+                >
+                  <Icon size={15} />
+                  <span>{item.label}</span>
+                  {Boolean(item.badge) && (
+                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-coral px-1 text-[10px] font-bold text-white">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => navigateToView("workspace")}
+              title="当前可用娱乐时间余额"
+              className={`hidden h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold tabular-nums transition sm:inline-flex ${
+                totals.balance < 0
+                  ? "border-coral/40 bg-coral/15 text-coral"
+                  : "border-line/80 bg-elevated/80 text-slate-200 hover:border-aqua/40"
+              }`}
+            >
+              <Wallet size={13} className={totals.balance < 0 ? "text-coral" : "text-aqua"} />
+              <span>{totals.balance >= 0 ? "+" : ""}{formatMinutes(totals.balance)}m</span>
+            </button>
+            <button aria-label="刷新数据" title="刷新数据" onClick={() => window.location.reload()} className="icon-button hidden sm:flex">
+              <RefreshCw size={16} />
+            </button>
+            <button aria-label={theme === "dark" ? "切换到白天模式" : "切换到黑夜模式"} title={theme === "dark" ? "白天模式" : "黑夜模式"} onClick={handleThemeToggle} className="icon-button">
+              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
+            <button aria-label="个人设置" title="个人设置" onClick={() => setShowCatModal(true)} className="icon-button">
+              <Settings size={16} />
+            </button>
+            <button aria-label="退出登录" title="退出登录" onClick={handleLogout} className="icon-button">
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -3439,850 +3525,1032 @@ export default function Home() {
         </div>
       )}
 
-      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1180px] flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-24 sm:px-6 lg:grid lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)] lg:gap-5 lg:pt-28">
-        {/* Life DPS Dual-Wing Command Deck (3 Core Dials) */}
-        <section aria-label="生命密度双翼仪" className="space-y-3 rounded-xl border border-line/85 bg-panel/95 p-4 shadow-deep lg:col-span-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <div className="flex items-center gap-2">
-                <span className="rounded-md border border-aqua/30 bg-aqua/15 px-2 py-0.5 text-xs font-bold tabular-nums text-aqua">
-                  Lv.{characterProgress.level}
-                </span>
-                <span className="text-sm font-semibold text-slate-100">{characterProgress.title}</span>
-              </div>
-              <div className="hidden items-center gap-2 sm:flex">
-                <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
-                  <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
+      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1280px] flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-[4.5rem] sm:px-6 lg:gap-5 lg:pt-24">
+        {/* ==================== WORKSPACE & CHECKLIST VIEW ==================== */}
+        {(activeSection === "workspace" || activeSection === "checklist") && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:gap-5">
+            {/* Desktop Full 3-Dial Command Deck */}
+            <section aria-label="生命密度双翼仪" className="deck-hero-card hidden space-y-3 p-4 sm:p-5 lg:col-span-12 lg:block">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg border border-aqua/30 bg-aqua/15 px-2.5 py-0.5 text-xs font-bold tabular-nums text-aqua">
+                      Lv.{characterProgress.level}
+                    </span>
+                    <span className="text-sm font-semibold text-slate-100">{characterProgress.title}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
+                      <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
+                    </div>
+                    <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
+                    <Flame size={13} />{dailyStreak.currentStreak} 天连胜
+                  </span>
+                  <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${idleTriggersToday === 0 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : "border-coral/30 bg-coral/10 text-coral"}`}>
+                    <ShieldCheck size={13} />{idleTriggersToday === 0 ? "今日零闲置" : `自动游玩 ${idleTriggersToday} 次`}
+                  </span>
+                  {gameInventory?.lucky_dice_armed && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                      <Dices size={12} />幸运骰子就绪
+                    </span>
+                  )}
+                  {gameInventory?.double_charge_armed && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-300">
+                      <Zap size={12} />双倍充能 +25%
+                    </span>
+                  )}
                 </div>
-                <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {yesterdayReport.hasAnyActivity && (
+                    <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex h-8 items-center gap-1 rounded-xl border border-line bg-elevated px-3 text-xs font-semibold text-slate-300 transition hover:border-amber-400/45 hover:text-amber-300">
+                      <Trophy size={13} />昨日 {yesterdayReport.grade} 级
+                    </button>
+                  )}
+                  <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "quests" : "dps"); navigateToView("hall"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-xl border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
+                    <Gamepad2 size={14} />游戏大厅
+                    {pendingGameRewardsCount > 0 && <span className="rounded-full bg-coral px-1.5 py-0.2 text-[10px] font-bold text-white">{pendingGameRewardsCount}</span>}
+                  </button>
+                </div>
               </div>
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
-                <Flame size={13} />{dailyStreak.currentStreak} 天连胜
-              </span>
-              <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${idleTriggersToday === 0 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : "border-coral/30 bg-coral/10 text-coral"}`}>
-                <ShieldCheck size={13} />{idleTriggersToday === 0 ? "今日零闲置" : `自动游玩 ${idleTriggersToday} 次`}
-              </span>
-              {gameInventory?.lucky_dice_armed && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  <Dices size={12} />幸运骰子就绪
-                </span>
-              )}
-              {gameInventory?.double_charge_armed && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-300">
-                  <Zap size={12} />双倍充能 +25%
-                </span>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {yesterdayReport.hasAnyActivity && (
-                <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 text-xs font-semibold text-slate-300 transition hover:border-amber-400/45 hover:text-amber-300">
-                  <Trophy size={13} />昨日 {yesterdayReport.grade} 级
-                </button>
-              )}
-              <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "quests" : "dps"); scrollToSection("game-hall-section"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
-                <Gamepad2 size={14} />游戏大厅
-                {pendingGameRewardsCount > 0 && <span className="rounded-full bg-coral px-1.5 py-0.2 text-[10px] font-bold text-white">{pendingGameRewardsCount}</span>}
-              </button>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 gap-3 border-t border-line/60 pt-3 md:grid-cols-3">
-            {/* Dial 1: Today Life DPS & Rank */}
-            <div className={`flex flex-col justify-between rounded-lg border bg-elevated/55 p-3.5 ${todayLifeDps.rank.border}`}>
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                    <Gauge size={13} className="text-aqua" />今日 Life DPS
-                  </p>
-                  <div className="mt-1 flex items-baseline gap-1.5">
+              <div className="grid grid-cols-3 gap-3.5 border-t border-line/60 pt-3.5">
+                {/* Dial 1: Today Life DPS & Rank */}
+                <div className={`flex flex-col justify-between rounded-xl border bg-canvas/45 p-3.5 ${todayLifeDps.rank.border}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+                        <Gauge size={13} className="text-aqua" />今日 Life DPS
+                      </p>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
+                          {todayLifeDps.lifeDps}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-400">/ 10</span>
+                      </div>
+                    </div>
+                    <span className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
+                      {todayLifeDps.rank.label}
+                    </span>
+                  </div>
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500">
+                      <span>今日总分 {todayLifeDps.totalLifePoints}（+{todayLifeDps.growthPoints} / +{todayLifeDps.joyPoints}）</span>
+                      <span>{todayRankProgress.nextTarget ? `冲刺 ${todayRankProgress.nextTarget}` : "已登顶"}</span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
+                      <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(todayRankProgress.progressRatio * 100)}%` }} />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dial 2: Dual-Wing Balance Bar */}
+                <div className={`flex flex-col justify-between rounded-xl border p-3.5 ${todayLifeDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.06]" : "border-line/80 bg-canvas/45"}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold text-slate-400">双翼平衡仪 · 黄金共振</p>
+                    {todayLifeDps.synergyActive ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                        <Sparkles size={10} />黄金平衡 ×1.15
+                      </span>
+                    ) : (
+                      <span className="text-[10px] tabular-nums text-slate-500">门槛 6.0 / 7.0</span>
+                    )}
+                  </div>
+                  <div className="mt-2.5 space-y-2">
+                    <div>
+                      <div className="flex items-center justify-between text-xs tabular-nums">
+                        <span className="font-semibold text-aqua">成长翼</span>
+                        <span className="font-bold text-slate-100">{todayLifeDps.growthDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.growthHours}h）</span></span>
+                      </div>
+                      <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-elevated">
+                        <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
+                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 10) * 100}%` }} />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between text-xs tabular-nums">
+                        <span className="font-semibold text-coral">娱乐翼</span>
+                        <span className="font-bold text-slate-100">{todayLifeDps.joyDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.playHours}h）</span></span>
+                      </div>
+                      <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-elevated">
+                        <div className="h-full rounded-full bg-coral transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 10) * 100)}%` }} />
+                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 10) * 100}%` }} />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                    {todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey) && gameSchemaReady ? (
+                      <button
+                        type="button"
+                        disabled={gameBusyKey !== null}
+                        onClick={() => void handleClaimSynergy(todaySynergyBonus)}
+                        className="flex h-7 w-full items-center justify-center gap-1 rounded-lg bg-amber-400 px-2 text-xs font-bold text-ink transition hover:brightness-105 disabled:opacity-50"
+                      >
+                        <Sparkles size={12} />
+                        {gameBusyKey === todaySynergyBonus.eventKey ? "入账中..." : `领取今日黄金平衡奖 +${todaySynergyBonus.bonusMinutes} 分钟`}
+                      </button>
+                    ) : claimedGameEventKeys.has(todaySynergyBonus.eventKey) ? (
+                      <span className="font-semibold text-amber-300">✓ 今日黄金平衡 ×1.15 奖励已入账</span>
+                    ) : (
+                      <span className="truncate text-slate-500">
+                        {todayLifeDps.synergyActive
+                          ? "结算当前计时后即可领取 ×1.15 实质加奖"
+                          : "成长 ≥6.0（满30m）且娱乐 ≥7.0（满15m）点亮金日"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Dial 3: Growth-Play Offset Energy Pool */}
+                <div className={`flex flex-col justify-between rounded-xl border p-3.5 ${totals.balance < 0 ? "border-coral/50 bg-coral/[0.08]" : "border-line/80 bg-canvas/45"}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+                        <Wallet size={13} className={totals.balance < 0 ? "text-coral" : "text-emerald-400"} />成长-娱乐抵消能量池
+                      </p>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <span className={`text-3xl font-bold tabular-nums leading-none ${totals.balance < 0 ? "text-coral" : "text-slate-100"}`}>
+                          {energyPoolPoints}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-400">成长分</span>
+                      </div>
+                    </div>
+                    <span className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-line bg-elevated/80 text-slate-200"}`}>
+                      {totals.balance < 0 ? "红债透支" : `≈ ${formatMinutes(totals.balance)}m`}
+                    </span>
+                  </div>
+                  {totals.balance < 0 ? (
+                    <p className="mt-2.5 text-[11px] font-semibold text-coral">
+                      已透支 {formatMinutes(Math.abs(totals.balance))} 分钟，需专注成长还清赤字！
+                    </p>
+                  ) : (
+                    <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center text-[11px] tabular-nums">
+                      <div className="rounded-lg bg-elevated/70 px-1.5 py-1">
+                        <p className="text-[10px] text-slate-500">极致 10分</p>
+                        <p className="font-bold text-emerald-400">{playPower.highJoyHours}h</p>
+                      </div>
+                      <div className="rounded-lg bg-elevated/70 px-1.5 py-1">
+                        <p className="text-[10px] text-slate-500">常规 5分</p>
+                        <p className="font-semibold text-slate-200">{playPower.normalJoyHours}h</p>
+                      </div>
+                      <div className="rounded-lg bg-elevated/70 px-1.5 py-1">
+                        <p className="text-[10px] text-slate-500">刷手机 2分</p>
+                        <p className="font-bold text-coral">{playPower.junkJoyHours}h</p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* Mobile Compact Hero Card (Streamlined 1-card summary on mobile Workspace) */}
+            {activeSection === "workspace" && (
+              <section aria-label="今日生命密度摘要" className="deck-hero-card space-y-3 p-4 lg:hidden">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-2">
                     <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
                       {todayLifeDps.lifeDps}
                     </span>
-                    <span className="text-xs font-semibold text-slate-400">/ 10</span>
+                    <span className="text-xs text-slate-400">/10</span>
+                    <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
+                      {todayLifeDps.rank.shortLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 tabular-nums text-amber-300">
+                      <Flame size={11} />{dailyStreak.currentStreak}天
+                    </span>
+                    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-aqua/30 bg-aqua/10 text-aqua"}`}>
+                      <Wallet size={11} />{totals.balance >= 0 ? "+" : ""}{formatMinutes(totals.balance)}m
+                    </span>
                   </div>
                 </div>
-                <span className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
-                  {todayLifeDps.rank.label}
-                </span>
-              </div>
-              <div className="mt-3">
-                <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500">
-                  <span>今日总分 {todayLifeDps.totalLifePoints}（+{todayLifeDps.growthPoints} / +{todayLifeDps.joyPoints}）</span>
-                  <span>{todayRankProgress.nextTarget ? `下一段位 ${todayRankProgress.nextTarget}` : "已登顶"}</span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-canvas/45 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[11px] tabular-nums">
+                      <span className="font-semibold text-aqua">成长翼</span>
+                      <span className="font-bold text-slate-100">{todayLifeDps.growthDps} /10</span>
+                    </div>
+                    <div className="relative mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
+                      <div className="h-full rounded-full bg-aqua" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
+                      <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 10) * 100}%` }} />
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-canvas/45 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[11px] tabular-nums">
+                      <span className="font-semibold text-coral">娱乐翼</span>
+                      <span className="font-bold text-slate-100">{todayLifeDps.joyDps} /10</span>
+                    </div>
+                    <div className="relative mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
+                      <div className="h-full rounded-full bg-coral" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 10) * 100)}%` }} />
+                      <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 10) * 100}%` }} />
+                    </div>
+                  </div>
                 </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-canvas/80">
-                  <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(todayRankProgress.progressRatio * 100)}%` }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Dial 2: Dual-Wing Balance Bar */}
-            <div className={`flex flex-col justify-between rounded-lg border p-3.5 ${todayLifeDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.06]" : "border-line bg-elevated/55"}`}>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-semibold text-slate-400">双翼平衡仪 · 黄金共振</p>
-                {todayLifeDps.synergyActive ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                    <Sparkles size={10} />黄金平衡 ×1.15
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span className="tabular-nums">
+                    极乐10分 <strong className="text-emerald-400">{playPower.highJoyHours}h</strong> · 刷手机2分 <strong className="text-coral">{playPower.junkJoyHours}h</strong>
                   </span>
-                ) : (
-                  <span className="text-[10px] tabular-nums text-slate-500">门槛 6.0 / 7.0</span>
-                )}
-              </div>
-              <div className="mt-2.5 space-y-2">
-                <div>
-                  <div className="flex items-center justify-between text-xs tabular-nums">
-                    <span className="font-semibold text-aqua">成长翼</span>
-                    <span className="font-bold text-slate-100">{todayLifeDps.growthDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.growthHours}h）</span></span>
-                  </div>
-                  <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-canvas/80">
-                    <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
-                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 10) * 100}%` }} />
-                  </div>
+                  {yesterdayReport.hasAnyActivity && (
+                    <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex items-center gap-1 rounded-lg border border-line bg-elevated px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                      <Trophy size={11} />昨日 {yesterdayReport.grade} 级
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <div className="flex items-center justify-between text-xs tabular-nums">
-                    <span className="font-semibold text-coral">娱乐翼</span>
-                    <span className="font-bold text-slate-100">{todayLifeDps.joyDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.playHours}h）</span></span>
-                  </div>
-                  <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-canvas/80">
-                    <div className="h-full rounded-full bg-coral transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 10) * 100)}%` }} />
-                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 10) * 100}%` }} />
-                  </div>
-                </div>
-              </div>
-              <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
-                {todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey) && gameSchemaReady ? (
+                {todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey) && gameSchemaReady && (
                   <button
                     type="button"
                     disabled={gameBusyKey !== null}
                     onClick={() => void handleClaimSynergy(todaySynergyBonus)}
-                    className="flex h-7 w-full items-center justify-center gap-1 rounded-md bg-amber-400 px-2 text-xs font-bold text-ink transition hover:brightness-105 disabled:opacity-50"
+                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-400 text-xs font-bold text-ink"
                   >
-                    <Sparkles size={12} />
-                    {gameBusyKey === todaySynergyBonus.eventKey ? "入账中..." : `领取今日黄金平衡奖 +${todaySynergyBonus.bonusMinutes} 分钟`}
+                    <Sparkles size={13} />领取今日黄金平衡奖 +{todaySynergyBonus.bonusMinutes} 分钟
                   </button>
-                ) : claimedGameEventKeys.has(todaySynergyBonus.eventKey) ? (
-                  <span className="font-semibold text-amber-300">✓ 今日黄金平衡 ×1.15 奖励已入账</span>
-                ) : (
-                  <span className="truncate text-slate-500">
-                    {todayLifeDps.synergyActive
-                      ? "结算当前计时后即可领取 ×1.15 实质加奖"
-                      : "成长 ≥6.0（满30m）且娱乐 ≥7.0（满15m）点亮金日"}
-                  </span>
                 )}
-              </div>
-            </div>
+              </section>
+            )}
 
-            {/* Dial 3: Growth-Play Offset Energy Pool */}
-            <div className={`flex flex-col justify-between rounded-lg border p-3.5 ${totals.balance < 0 ? "border-coral/50 bg-coral/[0.08]" : "border-line bg-elevated/55"}`}>
-              <div className="flex items-start justify-between gap-2">
+            {/* Left Column (Desktop 5 cols | Mobile Workspace Tab): Idle Supervision + Unified 3-in-1 Timer Console + Quota */}
+            <div className={`${activeSection === "checklist" ? "hidden lg:flex" : "flex"} min-w-0 flex-col gap-4 lg:col-span-5`}>
+              {!activeTimer && initialSyncDone && timerSchemaReady && (
                 <div>
-                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                    <Wallet size={13} className={totals.balance < 0 ? "text-coral" : "text-emerald-400"} />成长-娱乐抵消能量池
-                  </p>
-                  <div className="mt-1 flex items-baseline gap-1.5">
-                    <span className={`text-3xl font-bold tabular-nums leading-none ${totals.balance < 0 ? "text-coral" : "text-slate-100"}`}>
-                      {energyPoolPoints}
-                    </span>
-                    <span className="text-xs font-semibold text-slate-400">成长分</span>
-                  </div>
-                </div>
-                <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-line bg-canvas/50 text-slate-300"}`}>
-                  {totals.balance < 0 ? "红债透支" : `≈ ${formatMinutes(totals.balance)}m`}
-                </span>
-              </div>
-              {totals.balance < 0 ? (
-                <p className="mt-2.5 text-[11px] font-semibold text-coral">
-                  已透支 {formatMinutes(Math.abs(totals.balance))} 分钟，需专注成长还清赤字！
-                </p>
-              ) : (
-                <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center text-[11px] tabular-nums">
-                  <div className="rounded bg-canvas/55 px-1.5 py-1">
-                    <p className="text-[10px] text-slate-500">极致 10分</p>
-                    <p className="font-bold text-emerald-400">{playPower.highJoyHours}h</p>
-                  </div>
-                  <div className="rounded bg-canvas/55 px-1.5 py-1">
-                    <p className="text-[10px] text-slate-500">常规 5分</p>
-                    <p className="font-semibold text-slate-200">{playPower.normalJoyHours}h</p>
-                  </div>
-                  <div className="rounded bg-canvas/55 px-1.5 py-1">
-                    <p className="text-[10px] text-slate-500">刷手机 2分</p>
-                    <p className="font-bold text-coral">{playPower.junkJoyHours}h</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* ===== Left Column ===== */}
-        <section className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
-          {!activeTimer && initialSyncDone && timerSchemaReady && (
-            <div className="order-first lg:order-first">
-              {idleSupervisionEnabled ? (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className={`rounded-xl border px-4 py-3.5 shadow-soft transition-colors ${
-                    idleSupervision.remainingSeconds <= 15
-                      ? "border-coral/35 bg-coral/[0.08]"
-                      : "border-amber-400/30 bg-amber-400/[0.07]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className={`flex items-center gap-2 ${idleSupervision.remainingSeconds <= 15 ? "text-coral" : "text-amber-400"}`}>
-                        <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-current" />
-                        <p className="text-sm font-semibold">闲置督促中</p>
+                  {idleSupervisionEnabled ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className={`rounded-2xl border px-4 py-3.5 shadow-soft transition-colors ${
+                        idleSupervision.remainingSeconds <= 15
+                          ? "border-coral/40 bg-coral/[0.09]"
+                          : "border-amber-400/35 bg-amber-400/[0.07]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className={`flex items-center gap-2 ${idleSupervision.remainingSeconds <= 15 ? "text-coral" : "text-amber-400"}`}>
+                            <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-current" />
+                            <p className="text-sm font-semibold">闲置督促中</p>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-400">启动任意计时即可解除</p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2.5">
+                          <div className="text-right">
+                            <p className={`text-2xl font-bold tabular-nums leading-none ${idleSupervision.remainingSeconds <= 15 ? "text-coral" : "text-slate-100"}`}>
+                              {formatCountdownSeconds(idleSupervision.remainingSeconds)}
+                            </p>
+                            <p className="mt-1 text-[10px] text-slate-500">后自动游玩</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleIdleSupervisionToggle(false)}
+                            className="h-8 rounded-xl border border-line bg-elevated px-2.5 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100"
+                          >
+                            暂停
+                          </button>
+                        </div>
                       </div>
-                      <p className="mt-1 text-xs text-slate-400">开始成长、游玩或中性计时即可解除</p>
+                      <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-elevated">
+                        <div
+                          className={`h-full rounded-full transition-[width] duration-300 ${
+                            idleSupervision.remainingSeconds <= 15 ? "bg-coral" : "bg-amber-400"
+                          }`}
+                          style={{ width: `${Math.min(100, Math.max(0, idleSupervision.progressRatio * 100))}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <div className="text-right">
-                        <p className={`text-2xl font-semibold tabular-nums leading-none ${idleSupervision.remainingSeconds <= 15 ? "text-coral" : "text-slate-100"}`}>
-                          {formatCountdownSeconds(idleSupervision.remainingSeconds)}
-                        </p>
-                        <p className="mt-1 text-[11px] text-slate-500">后自动游玩</p>
+                  ) : (
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-line/80 bg-panel/90 px-4 py-3 shadow-soft">
+                      <div className="flex min-w-0 items-center gap-2 text-slate-400">
+                        <ShieldAlert size={16} className="shrink-0 text-slate-500" />
+                        <p className="truncate text-xs font-semibold">闲置自动游玩已暂停</p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleIdleSupervisionToggle(false)}
-                        className="h-9 rounded-lg border border-line bg-elevated px-3 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100"
+                        onClick={() => handleIdleSupervisionToggle(true)}
+                        className="h-8 shrink-0 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 text-xs font-semibold text-amber-400 transition hover:bg-amber-400 hover:text-ink"
                       >
-                        暂停督促
+                        开启督促
                       </button>
                     </div>
-                  </div>
-                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
-                    <div
-                      className={`h-full rounded-full transition-[width] duration-300 ${
-                        idleSupervision.remainingSeconds <= 15 ? "bg-coral" : "bg-amber-400"
-                      }`}
-                      style={{ width: `${Math.min(100, Math.max(0, idleSupervision.progressRatio * 100))}%` }}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-panel px-4 py-3 shadow-soft">
-                  <div className="flex min-w-0 items-center gap-2 text-slate-400">
-                    <ShieldAlert size={16} className="shrink-0 text-slate-500" />
-                    <p className="truncate text-xs font-semibold">闲置自动游玩已暂停</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleIdleSupervisionToggle(true)}
-                    className="h-8 shrink-0 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 text-xs font-semibold text-amber-400 transition hover:bg-amber-400 hover:text-ink"
-                  >
-                    开启督促
-                  </button>
+                  )}
                 </div>
               )}
-            </div>
-          )}
 
-          <div className="order-6 lg:order-4">
-          <Panel title="目标奖励" icon={<Gift size={20} />}>
-            <button type="button" aria-expanded={showGoalPanel} onClick={() => setShowGoalPanel(current => !current)} className="flex h-12 w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 text-sm font-semibold text-slate-300 sm:hidden">
-              <span>{showGoalPanel ? "收起目标奖励" : "展开目标奖励"}</span>
-              <ChevronDown className={`transition-transform ${showGoalPanel ? "rotate-180" : ""}`} size={17} />
-            </button>
-            <div className={`${showGoalPanel ? "flex" : "hidden"} flex-col gap-4 sm:flex`}>
-            <div className="divide-y divide-line/70">
-              {goalProgress.map((goal, index) => {
-                const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
-                const reached = goal.currentPoints >= goal.targetPoints;
-                const hasStartedNewRound = goal.type !== "daily" && Boolean(goal.latestReward);
-                return (
-                  <div key={goal.type} className={`${index >= 2 && !showLongGoals ? "hidden sm:block" : ""} py-4 first:pt-0 last:pb-0`}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${goal.dailyClaimed ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{goal.dailyClaimed ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <p className="font-semibold text-slate-100">{goal.label}</p>
-                            <span className="text-xs font-semibold text-slate-500">奖励 {Number((goal.bonusRate * 100).toFixed(1))}%</span>
+              {/* Unified 3-in-1 Timer Console */}
+              <section id="timer-section" className="surface-card scroll-mt-24 p-4 sm:p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
+                      (activeTimer?.kind ?? timerConsoleTab) === "entertainment"
+                        ? "border-coral/30 bg-coral/15 text-coral"
+                        : (activeTimer?.kind ?? timerConsoleTab) === "neutral"
+                          ? "border-indigo-400/30 bg-indigo-400/15 text-indigo-300"
+                          : "border-aqua/30 bg-aqua/15 text-aqua"
+                    }`}>
+                      {(activeTimer?.kind ?? timerConsoleTab) === "entertainment" ? <Bike size={19} /> : (activeTimer?.kind ?? timerConsoleTab) === "neutral" ? <Clock3 size={19} /> : <TreePine size={19} />}
+                    </span>
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-100">计时指挥舱</h2>
+                      <p className="text-[11px] text-slate-500">
+                        {activeTimer ? "当前计时运行中" : "选择分类一键开启实时记录"}
+                      </p>
+                    </div>
+                  </div>
+                  {!activeTimer && (
+                    <div role="tablist" aria-label="计时模式切换" className="grid grid-cols-3 gap-1 rounded-xl bg-elevated p-1 text-xs font-semibold">
+                      {([
+                        { key: "activity" as const, label: "成长", activeCls: "bg-panel text-aqua shadow-soft" },
+                        { key: "entertainment" as const, label: "游玩", activeCls: "bg-panel text-coral shadow-soft" },
+                        { key: "neutral" as const, label: "中性", activeCls: "bg-panel text-indigo-300 shadow-soft" },
+                      ]).map(tab => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={timerConsoleTab === tab.key}
+                          onClick={() => setTimerConsoleTab(tab.key)}
+                          className={`rounded-lg px-2.5 py-1.5 transition ${timerConsoleTab === tab.key ? tab.activeCls : "text-slate-500 hover:text-slate-200"}`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4">
+                  {/* Growth Timer Active OR Selected */}
+                  {(activeTimer ? activeTimer.kind === "activity" : timerConsoleTab === "activity") && (
+                    activeTimer?.kind === "activity" ? (
+                      <div className="timer-running flex flex-col gap-4 rounded-xl border border-aqua/40 bg-aqua/[0.07] p-4 sm:p-5">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-aqua">
+                              <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-aqua" />
+                              <p className="truncate text-sm font-bold">{activeTimer.category}</p>
+                            </div>
+                            <p className="mt-1.5 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始</p>
                           </div>
-                          <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} {goal.type === "daily" ? "今日积分" : "本轮积分"}</p>
-                          {goal.type !== "daily" && (
-                            <>
-                              <p className="mt-1 text-xs tabular-nums text-slate-500">
-                                本轮日均 <span className="font-semibold text-slate-300">{goal.recordedDays > 0 ? `${formatMinutes(goal.currentDailyAverage)}分` : "暂无"}</span> · 已记录 <span className="font-semibold text-slate-300">{goal.recordedDays}天</span> / 目标 {formatMinutes(goal.targetPoints / goal.days)}分
-                              </p>
-                              {!reached && goal.remainingDays > 0 && (
-                                <p className="mt-1 text-xs tabular-nums text-slate-500">
-                                  接下来 <span className="font-semibold text-slate-300">{goal.remainingDays}天</span>日均 <span className="font-semibold text-aqua">{formatMinutes(goal.requiredDailyPoints)}分</span> 即可达标
-                                </p>
-                              )}
-                              {!reached && goal.remainingDays === 0 && (
-                                <p className="mt-1 text-xs tabular-nums text-slate-500">
-                                  本轮记录天数已满，仍需 <span className="font-semibold text-aqua">{formatMinutes(goal.remainingPoints)}分</span>
-                                </p>
-                              )}
-                            </>
-                          )}
+                          <div className="text-right">
+                            <p className="text-3xl font-bold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
+                            <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
+                          </div>
                         </div>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <p className={`text-sm font-semibold tabular-nums ${goal.dailyClaimed ? "text-emerald-400" : "text-aqua"}`}>+{formatMinutes(goal.bonusPoints)} 分</p>
-                        <p className="mt-1 text-xs tabular-nums text-slate-500">
-                          {goal.dailyClaimed
-                            ? `储藏 +${formatRewardHours(Number(goal.latestReward?.earned_minutes || 0))} 小时`
-                            : `储藏 +${formatRewardRange(goal.minimumEarnedMinutes / 60, goal.maximumEarnedMinutes / 60)} 小时`}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
-                      <div className={`h-full rounded-full transition-[width] ${goal.dailyClaimed ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
-                    </div>
-                    <div className="mt-2 flex items-center justify-between gap-3 text-xs">
-                      <span className="text-slate-500">{goal.dailyClaimed ? "今日奖励已领取" : reached ? "已达到本轮积分要求" : `还差 ${formatMinutes(goal.targetPoints - goal.currentPoints)} 分`}</span>
-                      <span className={goal.dailyClaimed ? "text-emerald-400" : reached && !goalSchemaReady ? "text-coral" : "text-slate-500"}>
-                        {goal.dailyClaimed ? "明日开始新一轮" : reached ? goalSchemaReady ? "自动发放中" : "等待数据库升级" : hasStartedNewRound ? "新一轮进行中" : "未达标"}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <button type="button" aria-expanded={showLongGoals} onClick={() => setShowLongGoals(current => !current)} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-line bg-elevated text-sm font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100 sm:hidden">
-              {showLongGoals ? "收起长期目标" : "查看月度、季度与年度目标"}
-              <ChevronDown className={`transition-transform ${showLongGoals ? "rotate-180" : ""}`} size={17} />
-            </button>
-            </div>
-          </Panel>
-          </div>
-
-          <Panel id="timer-section" className={`order-1 scroll-mt-24 lg:order-1 ${desktopCorePanelHeight.replace("lg:h-", "lg:min-h-")}`} title="成长时间" icon={<TreePine size={20} />}>
-            {activeTimer?.kind === "activity" ? (
-              <div className="timer-running flex flex-col gap-4 rounded-lg border border-aqua/35 bg-aqua/[0.07] p-5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-aqua">
-                      <span className="timer-dot h-2.5 w-2.5 shrink-0 rounded-full bg-aqua" />
-                      <p className="truncate text-sm font-semibold">{activeTimer.category}</p>
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
-                    <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
-                  </div>
-                </div>
-                {(gameInventory?.lucky_dice_armed || gameInventory?.double_charge_armed || activeBoss) && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                    {gameInventory?.lucky_dice_armed && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-amber-300">
-                        <Dices size={12} />幸运骰子 · 保底70%分位
-                      </span>
-                    )}
-                    {gameInventory?.double_charge_armed && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2.5 py-0.5 text-fuchsia-300">
-                        <Zap size={12} />双倍充能 · 积分+25%
-                      </span>
-                    )}
-                    {activeBoss && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-coral/35 bg-coral/15 px-2.5 py-0.5 text-coral">
-                        <Swords size={12} />Boss：{activeBoss.title}
-                      </span>
-                    )}
-                  </div>
-                )}
-                <div className="rounded-lg border border-aqua/25 bg-canvas/45 px-3 py-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-aqua">
-                      心流连击：{flowBoostedRange.flow.name}
-                      {flowBoostedRange.flow.floorBoost > 0 && `（保底 +${Math.round(flowBoostedRange.flow.floorBoost * 100)}%）`}
-                    </span>
-                    <span className="tabular-nums text-slate-400">
-                      {flowBoostedRange.flow.nextStageSeconds
-                        ? `再专注 ${Math.ceil((flowBoostedRange.flow.nextStageSeconds - liveElapsedSeconds) / 60)} 分进「${flowBoostedRange.flow.nextStageName}」`
-                        : "已达巅峰保底"}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between border-t border-line/50 pt-1.5 text-[11px]">
-                    <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{(focusScore * (gameInventory?.double_charge_armed ? 1.25 : 1)).toFixed(1)} /10</strong></span>
-                    <span className={`font-semibold tabular-nums ${liveQualityCritChance >= 0.18 ? "text-amber-300" : liveQualityCritChance > 0 ? "text-aqua" : "text-slate-500"}`}>
-                      UR暴击率 {Math.round(liveQualityCritChance * 100)}%
-                    </span>
-                  </div>
-                </div>
-                <FocusScoreControl value={focusScore} onChange={score => updateTimerScore("activity", score)} />
-                <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-                  <Metric label="分钟" value={formatMinutes(liveElapsedSeconds / 60)} />
-                  <Metric label="积分" value={timerPreview.points.toFixed(1)} />
-                  <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
-                </div>
-                {activeBoss ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                      <Gift size={18} />{timerAction === "finishing" ? "开奖中..." : "仅开奖"}
-                    </button>
-                    <button disabled={timerAction !== null || gameBusyKey !== null} onClick={() => void slayBossAndFinishTimer()} className="flex h-14 items-center justify-center gap-1.5 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:brightness-110 active:scale-[0.985] disabled:opacity-55">
-                      <Swords size={18} />斩杀 Boss 并开奖
-                    </button>
-                  </div>
-                ) : (
-                  <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                    <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
-                  </button>
-                )}
-              </div>
-            ) : (
-              growthCategories.length === 0 ? (
-                <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加项目</button>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始成长时间">
-                  {growthCategories.map(c => (
-                    <button key={c.id} disabled={activeTimer !== null || timerAction !== null} onClick={() => void startTimer("activity", c.name)}
-                      className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-slate-500 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink" style={{ backgroundColor: c.color }}><Play size={15} fill="currentColor" /></span>
-                      <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{c.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )
-            )}
-
-          </Panel>
-
-          <Panel className="order-2 lg:order-2" title="游玩时间" icon={<Bike size={20} />}>
-            {activeTimer?.kind === "entertainment" ? (
-              <div className="timer-running flex flex-col gap-4 rounded-lg border border-coral/35 bg-coral/[0.07] p-5">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 text-coral">
-                      <span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" />
-                      <p className="text-sm font-semibold">{activeTimer.category || "游玩计时"}</p>
-                      {isAutoStartedPlay && (
-                        <span className="rounded-full border border-coral/35 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-coral">闲置自动启动</span>
-                      )}
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始 · 密度 {entertainmentTimerPreview.dps} /10</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
-                    <p className={`mt-1 text-xs tabular-nums ${totals.balance - entertainmentTimerPreview.chargedMinutes < 0 ? "text-coral" : "text-slate-500"}`}>预计剩余 {formatMinutes(totals.balance - entertainmentTimerPreview.chargedMinutes)} 分钟</p>
-                  </div>
-                </div>
-                {entertainmentScore <= 4 && (
-                  <p className="rounded-md border border-coral/40 bg-coral/15 px-3 py-2 text-xs font-semibold text-coral">
-                    低能娱乐垃圾税生效中（+{formatMinutes(entertainmentTimerPreview.adjustmentPercent)}% 扣时）· 请切回成长或高质量娱乐！
-                  </p>
-                )}
-                <EntertainmentScoreControl value={entertainmentScore} onChange={score => updateTimerScore("entertainment", score)} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
-                <div className="grid grid-cols-4 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-                  <Metric compact label="娱乐分" value={`+${entertainmentTimerPreview.joyPoints}`} />
-                  <Metric compact label="真实分" value={formatMinutes(entertainmentTimerPreview.actualMinutes)} />
-                  <Metric compact label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
-                  <Metric compact label="抵消" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
-                </div>
-                <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={19} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始游玩时间">
-                {displayEntertainmentCategories.map(category => (
-                  <button
-                    key={category.id}
-                    disabled={activeTimer !== null || timerAction !== null}
-                    onClick={() => void startTimer("entertainment", category.name)}
-                    className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-coral/55 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-white" style={{ backgroundColor: category.color }}>
-                      <Play size={15} fill="currentColor" />
-                    </span>
-                    <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{category.name}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {!activeTimer && (
-              <details className="group/spend border-t border-line/70 pt-1">
-                <summary className="flex h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-400 transition hover:text-slate-100"><span>补记游玩时间</span><ChevronDown className="transition-transform group-open/spend:rotate-180" size={17} /></summary>
-                <div className="flex flex-col gap-4 pt-3">
-                  <select
-                    aria-label="补记娱乐分类"
-                    value={selectedSpendCategory}
-                    onChange={e => setSelectedSpendCategory(e.target.value)}
-                    className="h-12 w-full rounded-lg border border-line bg-canvas px-3 text-sm text-slate-100 outline-none focus:border-coral/70"
-                  >
-                    {displayEntertainmentCategories.map(category => (
-                      <option key={category.id} value={category.name}>{category.name}</option>
-                    ))}
-                    <option value="">其他游玩</option>
-                  </select>
-                  <div className="relative min-w-0">
-                    <input className="h-14 w-full rounded-lg border border-line bg-canvas px-4 pr-14 text-lg text-slate-100 outline-none placeholder:text-slate-600 focus:border-coral/70" inputMode="numeric" placeholder="分钟数" value={spendMinutes} onChange={e => setSpendMinutes(e.target.value)} />
-                    <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">分钟</span>
-                  </div>
-                  <EntertainmentScoreControl value={entertainmentScore} onChange={setEntertainmentScore} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
-                  <div className="grid grid-cols-4 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-                    <Metric compact label="娱乐分" value={`+${manualEntertainmentPreview.joyPoints}`} />
-                    <Metric compact label="真实分" value={formatMinutes(manualEntertainmentPreview.actualMinutes)} />
-                    <Metric compact label="奖惩" value={formatSignedPercent(manualEntertainmentPreview.adjustmentPercent)} />
-                    <Metric compact label="抵消" value={formatMinutes(manualEntertainmentPreview.chargedMinutes)} />
-                  </div>
-                  <button disabled={saving !== null} onClick={addSpend} className="h-14 w-full rounded-lg border border-coral/30 bg-coral/15 px-5 font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "确认体验并保存"}</button>
-                </div>
-              </details>
-            )}
-          </Panel>
-
-          <Panel className="order-3 lg:order-3" title="中性时间" icon={<Clock3 size={20} />}>
-            {!neutralSchemaReady && <p className="rounded-lg border border-coral/30 bg-coral/10 px-3 py-2 text-xs leading-5 text-coral">完成数据库升级后即可开始中性计时</p>}
-            {activeTimer?.kind === "neutral" ? (
-              <div className="timer-running flex flex-col gap-4 rounded-lg border p-5" style={{ borderColor: `${colorByCat(activeTimer.category || "中性")}55`, backgroundColor: `${colorByCat(activeTimer.category || "中性")}12` }}>
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2" style={{ color: colorByCat(activeTimer.category || "中性") }}><span className="timer-dot h-2.5 w-2.5 rounded-full bg-current" /><p className="text-sm font-semibold">{activeTimer.category}</p></div>
-                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
-                    <p className="mt-1 text-xs text-slate-500">余额影响 0 分钟</p>
-                  </div>
-                </div>
-                <button disabled={timerAction !== null} onClick={finishNeutralTimer} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg font-bold text-white transition hover:brightness-110 active:scale-[0.985] disabled:cursor-wait disabled:opacity-60" style={{ backgroundColor: colorByCat(activeTimer.category || "中性") }}><CircleStop size={19} />{timerAction === "finishing" ? "正在保存..." : "结束并保存"}</button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始中性时间">
-                {displayNeutralCategories.map(category => (
-                  <button key={category.id} disabled={!neutralSchemaReady || activeTimer !== null || timerAction !== null} onClick={() => { setSelectedNeutralCat(category.name); void startTimer("neutral", category.name, false); }} className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-slate-500 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-white" style={{ backgroundColor: category.color }}><Play size={15} fill="currentColor" /></span>
-                    <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{category.name}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </Panel>
-        </section>
-
-        {/* ===== Right Column ===== */}
-        <section className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
-
-          <section id="checklist-section" className="order-5 scroll-mt-24 rounded-lg border border-line/90 bg-panel p-4 shadow-deep sm:p-5 lg:order-1">
-            {userId && <LifeChecklist
-              key={userId}
-              userId={userId}
-              categories={growthCategories}
-              timerBusy={Boolean(activeTimer || timerAction || saving)}
-              onItemsChange={setChecklistItemsSnapshot}
-              onStartBoss={handleStartBoss}
-              activeBossItemId={activeBoss?.checklistItemId ?? null}
-              onCompleteBoss={item => { void handleCompleteBoss(item); }}
-              onStart={async (kind, category) => {
-                const started = Boolean(await startTimer(kind, category, false));
-                if (started) scrollToSection("timer-section");
-                return started;
-              }}
-            />}
-          </section>
-
-          <GameHall
-            activeTab={gameHallTab}
-            onTabChange={setGameHallTab}
-            gameSchemaReady={gameSchemaReady}
-            balanceMinutes={totals.balance}
-            character={characterProgress}
-            skills={skillTree}
-            streak={dailyStreak}
-            quests={dailyQuests}
-            claimedEventKeys={claimedGameEventKeys}
-            inventory={gameInventory}
-            wishes={gameWishes}
-            gameLedgerEvents={gameLedgerEvents}
-            checklistItems={checklistItemsSnapshot}
-            yesterdayReport={yesterdayReport}
-            yesterdayLifeDps={yesterdayLifeDps}
-            monthlySeason={monthlySeason}
-            pastMonthlySeasons={pastMonthlySeasons}
-            todaySynergyBonus={todaySynergyBonus}
-            yesterdaySynergyBonus={yesterdaySynergyBonus}
-            personalRecords={personalRecords}
-            growthLeaderboard={dpsRankings.growthLeaderboard}
-            joyLeaderboard={dpsRankings.joyLeaderboard}
-            idleTriggersToday={idleTriggersToday}
-            activeBoss={activeBoss}
-            busyKey={gameBusyKey}
-            onBuyItem={handleBuyItem}
-            onUseItem={handleUseItem}
-            onCreateWish={handleCreateWish}
-            onRedeemWish={handleRedeemWish}
-            onDeleteWish={handleDeleteWish}
-            onClaimQuest={handleClaimQuest}
-            onClaimZeroIdle={handleClaimZeroIdle}
-            onClaimSynergy={handleClaimSynergy}
-            onScrollToChecklist={() => scrollToSection("checklist-section")}
-          />
-
-            <QuotaPanel
-              balance={totals.balance}
-              interestEarned={totals.interestEarned}
-              interestEarnedToday={totals.interestEarnedToday}
-              timeInterestAnnualRate={currentTimeInterestAnnualRate}
-              quotaSupportDays={quotaSupportDays}
-              todayPoints={displayTodayPoints}
-              estimatedGrowthPointsPerHour={estimatedGrowthPointsPerHour}
-              goals={goalProgress}
-            todayFlow={todayQuotaFlow}
-            onExplain={setMetricExplanation}
-          />
-
-          <Panel id="timeline-section" className="order-5 scroll-mt-24 lg:order-3" title="时间轨迹" icon={<Route size={20} />}>
-            <DailyTimelineView
-              date={timelineToday}
-              dayLabel="今天"
-              spans={timelineSpans}
-              rewards={todayRewards}
-              itemById={timelineItemById}
-              nowMs={timerNow}
-              expandedId={expandedTimelineId}
-              onToggle={id => setExpandedTimelineId(current => current === id ? null : id)}
-              onDelete={deleteItem}
-              deletingId={deletingId}
-              rewardRateMin={rewardRateMin}
-              rewardRateMax={rewardRateMax}
-            />
-
-            <details className="group/day border-t border-line/80 pt-1">
-              <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2 text-left transition hover:bg-elevated/70">
-                <div>
-                  <p className="font-semibold text-slate-200">昨天</p>
-                  <p className="mt-1 text-xs tabular-nums text-slate-500">{formatBusinessDate(timelineYesterday, "month-day")}</p>
-                </div>
-                <div className="flex items-center gap-3 text-right">
-                  <div className="text-xs leading-5 text-slate-400">
-                    <p className="flex items-baseline justify-end gap-1"><span>成长</span><TimelineDurationAmount seconds={yesterdayTimelineSummary.growthSeconds} /></p>
-                    <p className="flex items-baseline justify-end gap-1"><span>游玩</span><TimelineDurationAmount seconds={yesterdayTimelineSummary.playSeconds} /></p>
-                    {yesterdayTimelineSummary.neutralSeconds > 0 && <p className="flex items-baseline justify-end gap-1"><span>中性</span><TimelineDurationAmount seconds={yesterdayTimelineSummary.neutralSeconds} /></p>}
-                  </div>
-                  <ChevronDown size={18} className="text-slate-500 transition-transform group-open/day:rotate-180" />
-                </div>
-              </summary>
-              <div className="pt-4">
-                <DailyTimelineView
-                  date={timelineYesterday}
-                  dayLabel="昨天"
-                  spans={timelineSpans}
-                  rewards={yesterdayRewards}
-                  itemById={timelineItemById}
-                  nowMs={timerNow}
-                  expandedId={expandedTimelineId}
-                  onToggle={id => setExpandedTimelineId(current => current === id ? null : id)}
-                  onDelete={deleteItem}
-                  deletingId={deletingId}
-                  rewardRateMin={rewardRateMin}
-                  rewardRateMax={rewardRateMax}
-                  hideHeader
-                />
-              </div>
-            </details>
-
-            {olderHistory.length > 0 && selectedHistoricalDay && (
-              <details className="group/older border-t border-line/80 pt-1">
-                <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-2 text-left transition hover:bg-elevated/70">
-                  <div>
-                    <p className="font-semibold text-slate-200">历史回看</p>
-                    <p className="mt-1 text-xs tabular-nums text-slate-500">{formatBusinessDate(selectedHistoricalDay, "month-day")} · 选择日期查看当日轨迹</p>
-                  </div>
-                  <ChevronDown size={18} className="shrink-0 text-slate-500 transition-transform group-open/older:rotate-180" />
-                </summary>
-                <div className="pt-4">
-                  <div className="flex items-center gap-2 rounded-lg border border-line/80 bg-elevated/45 p-2">
-                    <button
-                      type="button"
-                      aria-label="查看前一天"
-                      title="前一天"
-                      disabled={selectedHistoricalDate <= historicalDateMin}
-                      onClick={() => shiftHistoricalDate(-1)}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line bg-canvas text-slate-300 transition hover:border-aqua/45 hover:text-aqua disabled:cursor-not-allowed disabled:opacity-30"
-                    >
-                      <ChevronLeft size={19} />
-                    </button>
-                    <HistoricalDatePicker
-                      value={selectedHistoricalDate}
-                      min={historicalDateMin}
-                      max={historicalDateMax}
-                      goldenDates={goldenBalanceDates}
-                      onChange={chooseHistoricalDate}
-                    />
-                    <button
-                      type="button"
-                      aria-label="查看后一天"
-                      title="后一天"
-                      disabled={selectedHistoricalDate >= historicalDateMax}
-                      onClick={() => shiftHistoricalDate(1)}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line bg-canvas text-slate-300 transition hover:border-aqua/45 hover:text-aqua disabled:cursor-not-allowed disabled:opacity-30"
-                    >
-                      <ChevronRight size={19} />
-                    </button>
-                  </div>
-                  {(() => {
-                    const dayDps = dailyLifeDpsMap.get(selectedHistoricalDate);
-                    if (!dayDps || dayDps.totalActiveHours <= 0) return null;
-                    return (
-                      <div className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${dayDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.08]" : "border-line/70 bg-elevated/40"}`}>
-                        <span className="tabular-nums text-slate-300">
-                          当日密度 <strong className={dayDps.rank.tone}>{dayDps.lifeDps} /10（{dayDps.rank.shortLabel}）</strong>
-                          {" · "}成长 <span className="text-aqua">{dayDps.growthDps}</span> / 娱乐 <span className="text-coral">{dayDps.joyDps}</span>
-                        </span>
-                        {dayDps.synergyActive && (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                            <Sparkles size={11} />✦ 黄金平衡日 ×1.15
-                          </span>
+                        {(gameInventory?.lucky_dice_armed || gameInventory?.double_charge_armed || activeBoss) && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                            {gameInventory?.lucky_dice_armed && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-amber-300">
+                                <Dices size={12} />幸运骰子 · 保底70%分位
+                              </span>
+                            )}
+                            {gameInventory?.double_charge_armed && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2.5 py-0.5 text-fuchsia-300">
+                                <Zap size={12} />双倍充能 · 积分+25%
+                              </span>
+                            )}
+                            {activeBoss && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-coral/35 bg-coral/15 px-2.5 py-0.5 text-coral">
+                                <Swords size={12} />Boss：{activeBoss.title}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="rounded-xl border border-aqua/25 bg-canvas/50 px-3 py-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-aqua">
+                              心流连击：{flowBoostedRange.flow.name}
+                              {flowBoostedRange.flow.floorBoost > 0 && `（保底 +${Math.round(flowBoostedRange.flow.floorBoost * 100)}%）`}
+                            </span>
+                            <span className="tabular-nums text-slate-400">
+                              {flowBoostedRange.flow.nextStageSeconds
+                                ? `再专注 ${Math.ceil((flowBoostedRange.flow.nextStageSeconds - liveElapsedSeconds) / 60)} 分进「${flowBoostedRange.flow.nextStageName}」`
+                                : "已达巅峰保底"}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between border-t border-line/50 pt-1.5 text-[11px]">
+                            <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{(focusScore * (gameInventory?.double_charge_armed ? 1.25 : 1)).toFixed(1)} /10</strong></span>
+                            <span className={`font-semibold tabular-nums ${liveQualityCritChance >= 0.18 ? "text-amber-300" : liveQualityCritChance > 0 ? "text-aqua" : "text-slate-500"}`}>
+                              UR暴击率 {Math.round(liveQualityCritChance * 100)}%
+                            </span>
+                          </div>
+                        </div>
+                        <FocusScoreControl value={focusScore} onChange={score => updateTimerScore("activity", score)} />
+                        <div className="grid grid-cols-3 divide-x divide-line rounded-xl border border-line bg-canvas/45 p-3 text-center text-sm">
+                          <Metric label="分钟" value={formatMinutes(liveElapsedSeconds / 60)} />
+                          <Metric label="积分" value={timerPreview.points.toFixed(1)} />
+                          <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
+                        </div>
+                        {activeBoss ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
+                              <Gift size={18} />{timerAction === "finishing" ? "开奖中..." : "仅开奖"}
+                            </button>
+                            <button disabled={timerAction !== null || gameBusyKey !== null} onClick={() => void slayBossAndFinishTimer()} className="flex h-[3.35rem] items-center justify-center gap-1.5 rounded-xl border border-coral/40 bg-coral font-bold text-white transition hover:brightness-110 active:scale-[0.985] disabled:opacity-55">
+                              <Swords size={18} />斩杀 Boss 并开奖
+                            </button>
+                          </div>
+                        ) : (
+                          <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
+                            <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
+                          </button>
                         )}
                       </div>
-                    );
-                  })()}
-                  <div className="pt-4">
-                    <DailyTimelineView
-                      date={selectedHistoricalDay}
-                      dayLabel={["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][businessDateParts(selectedHistoricalDay).weekday]}
-                      spans={timelineSpans}
-                      rewards={selectedHistoricalRewards}
-                      itemById={timelineItemById}
-                      nowMs={timerNow}
-                      expandedId={expandedTimelineId}
-                      onToggle={id => setExpandedTimelineId(current => current === id ? null : id)}
-                      onDelete={deleteItem}
-                      deletingId={deletingId}
-                      rewardRateMin={rewardRateMin}
-                      rewardRateMax={rewardRateMax}
-                    />
-                  </div>
-                </div>
-              </details>
-            )}
-          </Panel>
+                    ) : growthCategories.length === 0 ? (
+                      <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加成长项目</button>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始成长时间">
+                        {growthCategories.map(c => (
+                          <button
+                            key={c.id}
+                            disabled={activeTimer !== null || timerAction !== null}
+                            onClick={() => void startTimer("activity", c.name)}
+                            className="group flex min-h-14 min-w-0 items-center gap-3 rounded-xl border border-line/80 bg-elevated/70 px-3.5 text-left transition hover:border-aqua/50 hover:bg-elevated active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink shadow-sm" style={{ backgroundColor: c.color }}><Play size={14} fill="currentColor" /></span>
+                            <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{c.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )
+                  )}
 
-          <Panel id="data-section" className="order-7 scroll-mt-24 lg:order-3" title="数据看板" icon={<BarChart3 size={20} />}>
-            <button type="button" aria-expanded={showDashboard} onClick={() => setShowDashboard(current => !current)} className="flex h-12 w-full items-center justify-between rounded-lg border border-line bg-elevated px-4 text-sm font-semibold text-slate-300 sm:hidden">
-              <span>{showDashboard ? "收起数据看板" : "展开数据看板"}</span>
-              <ChevronDown className={`transition-transform ${showDashboard ? "rotate-180" : ""}`} size={17} />
-            </button>
-            <div className={`${showDashboard ? "flex" : "hidden"} flex-col gap-4 sm:flex`}>
-            <div className="grid grid-cols-3 gap-2 rounded-lg bg-elevated p-1">
-              {(["week", "month", "year"] as Period[]).map(p => (
-                <button key={p} onClick={() => setPeriod(p)} className={`h-11 rounded-md font-semibold transition ${period === p ? "bg-aqua text-ink shadow-sm" : "text-slate-400 hover:text-slate-100"}`}>{p === "week" ? "近7日" : p === "month" ? "近30日" : "年"}</button>
+                  {/* Entertainment Timer Active OR Selected */}
+                  {(activeTimer ? activeTimer.kind === "entertainment" : timerConsoleTab === "entertainment") && (
+                    <div className="space-y-4">
+                      {activeTimer?.kind === "entertainment" ? (
+                        <div className="timer-running flex flex-col gap-4 rounded-xl border border-coral/40 bg-coral/[0.07] p-4 sm:p-5">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2 text-coral">
+                                <span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" />
+                                <p className="text-sm font-bold">{activeTimer.category || "游玩计时"}</p>
+                                {isAutoStartedPlay && (
+                                  <span className="rounded-full border border-coral/35 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-coral">闲置自动启动</span>
+                                )}
+                              </div>
+                              <p className="mt-1.5 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始 · 密度 {entertainmentTimerPreview.dps} /10</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-3xl font-bold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
+                              <p className={`mt-1 text-xs tabular-nums ${totals.balance - entertainmentTimerPreview.chargedMinutes < 0 ? "text-coral" : "text-slate-500"}`}>预计剩余 {formatMinutes(totals.balance - entertainmentTimerPreview.chargedMinutes)} 分钟</p>
+                            </div>
+                          </div>
+                          {entertainmentScore <= 4 && (
+                            <p className="rounded-xl border border-coral/40 bg-coral/15 px-3 py-2 text-xs font-semibold text-coral">
+                              低能娱乐垃圾税生效中（+{formatMinutes(entertainmentTimerPreview.adjustmentPercent)}% 扣时）· 请切回成长或高质量娱乐！
+                            </p>
+                          )}
+                          <EntertainmentScoreControl value={entertainmentScore} onChange={score => updateTimerScore("entertainment", score)} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
+                          <div className="grid grid-cols-4 divide-x divide-line rounded-xl border border-line bg-canvas/45 p-3 text-center text-sm">
+                            <Metric compact label="娱乐分" value={`+${entertainmentTimerPreview.joyPoints}`} />
+                            <Metric compact label="真实分" value={formatMinutes(entertainmentTimerPreview.actualMinutes)} />
+                            <Metric compact label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
+                            <Metric compact label="抵消" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
+                          </div>
+                          <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-[3.35rem] w-full items-center justify-center gap-2 rounded-xl border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={19} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始游玩时间">
+                            {displayEntertainmentCategories.map(category => (
+                              <button
+                                key={category.id}
+                                disabled={activeTimer !== null || timerAction !== null}
+                                onClick={() => void startTimer("entertainment", category.name)}
+                                className="group flex min-h-14 min-w-0 items-center gap-3 rounded-xl border border-line/80 bg-elevated/70 px-3.5 text-left transition hover:border-coral/55 hover:bg-elevated active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white shadow-sm" style={{ backgroundColor: category.color }}>
+                                  <Play size={14} fill="currentColor" />
+                                </span>
+                                <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{category.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                          <details className="group/spend border-t border-line/70 pt-1">
+                            <summary className="flex h-10 cursor-pointer list-none items-center justify-between text-xs font-semibold text-slate-400 transition hover:text-slate-100"><span>补记游玩时间</span><ChevronDown className="transition-transform group-open/spend:rotate-180" size={16} /></summary>
+                            <div className="flex flex-col gap-3.5 pt-3">
+                              <select
+                                aria-label="补记娱乐分类"
+                                value={selectedSpendCategory}
+                                onChange={e => setSelectedSpendCategory(e.target.value)}
+                                className="h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-slate-100 outline-none focus:border-coral/70"
+                              >
+                                {displayEntertainmentCategories.map(category => (
+                                  <option key={category.id} value={category.name}>{category.name}</option>
+                                ))}
+                                <option value="">其他游玩</option>
+                              </select>
+                              <div className="relative min-w-0">
+                                <input className="h-12 w-full rounded-xl border border-line bg-canvas px-4 pr-14 text-base text-slate-100 outline-none placeholder:text-slate-600 focus:border-coral/70" inputMode="numeric" placeholder="分钟数" value={spendMinutes} onChange={e => setSpendMinutes(e.target.value)} />
+                                <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-xs text-slate-500">分钟</span>
+                              </div>
+                              <EntertainmentScoreControl value={entertainmentScore} onChange={setEntertainmentScore} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
+                              <div className="grid grid-cols-4 divide-x divide-line rounded-xl border border-line bg-canvas/45 p-2.5 text-center text-sm">
+                                <Metric compact label="娱乐分" value={`+${manualEntertainmentPreview.joyPoints}`} />
+                                <Metric compact label="真实分" value={formatMinutes(manualEntertainmentPreview.actualMinutes)} />
+                                <Metric compact label="奖惩" value={formatSignedPercent(manualEntertainmentPreview.adjustmentPercent)} />
+                                <Metric compact label="抵消" value={formatMinutes(manualEntertainmentPreview.chargedMinutes)} />
+                              </div>
+                              <button disabled={saving !== null} onClick={addSpend} className="h-12 w-full rounded-xl border border-coral/35 bg-coral/15 px-5 text-sm font-bold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "确认体验并保存"}</button>
+                            </div>
+                          </details>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Neutral Timer Active OR Selected */}
+                  {(activeTimer ? activeTimer.kind === "neutral" : timerConsoleTab === "neutral") && (
+                    <div className="space-y-3">
+                      {!neutralSchemaReady && <p className="rounded-xl border border-coral/30 bg-coral/10 px-3 py-2 text-xs leading-5 text-coral">完成数据库升级后即可开始中性计时</p>}
+                      {activeTimer?.kind === "neutral" ? (
+                        <div className="timer-running flex flex-col gap-4 rounded-xl border p-4 sm:p-5" style={{ borderColor: `${colorByCat(activeTimer.category || "中性")}55`, backgroundColor: `${colorByCat(activeTimer.category || "中性")}12` }}>
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2" style={{ color: colorByCat(activeTimer.category || "中性") }}><span className="timer-dot h-2.5 w-2.5 rounded-full bg-current" /><p className="text-sm font-bold">{activeTimer.category}</p></div>
+                              <p className="mt-1.5 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-3xl font-bold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
+                              <p className="mt-1 text-xs text-slate-500">余额影响 0 分钟</p>
+                            </div>
+                          </div>
+                          <button disabled={timerAction !== null} onClick={finishNeutralTimer} className="flex h-[3.35rem] w-full items-center justify-center gap-2 rounded-xl font-bold text-white transition hover:brightness-110 active:scale-[0.985] disabled:cursor-wait disabled:opacity-60" style={{ backgroundColor: colorByCat(activeTimer.category || "中性") }}><CircleStop size={19} />{timerAction === "finishing" ? "正在保存..." : "结束并保存"}</button>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始中性时间">
+                          {displayNeutralCategories.map(category => (
+                            <button key={category.id} disabled={!neutralSchemaReady || activeTimer !== null || timerAction !== null} onClick={() => { setSelectedNeutralCat(category.name); void startTimer("neutral", category.name, false); }} className="group flex min-h-14 min-w-0 items-center gap-3 rounded-xl border border-line/80 bg-elevated/70 px-3.5 text-left transition hover:border-indigo-400/50 hover:bg-elevated active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40">
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white shadow-sm" style={{ backgroundColor: category.color }}><Play size={14} fill="currentColor" /></span>
+                              <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{category.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <QuotaPanel
+                balance={totals.balance}
+                interestEarned={totals.interestEarned}
+                interestEarnedToday={totals.interestEarnedToday}
+                timeInterestAnnualRate={currentTimeInterestAnnualRate}
+                quotaSupportDays={quotaSupportDays}
+                todayPoints={displayTodayPoints}
+                estimatedGrowthPointsPerHour={estimatedGrowthPointsPerHour}
+                goals={goalProgress}
+                todayFlow={todayQuotaFlow}
+                onExplain={setMetricExplanation}
+              />
+            </div>
+
+            {/* Right Column (Desktop 7 cols | Mobile Dedicated Tasks Tab): Hero Focus & Bounty Checklist */}
+            <section
+              id="checklist-section"
+              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card min-w-0 scroll-mt-24 p-4 sm:p-5 lg:col-span-7`}
+            >
+              {userId && (
+                <LifeChecklist
+                  key={userId}
+                  userId={userId}
+                  categories={growthCategories}
+                  timerBusy={Boolean(activeTimer || timerAction || saving)}
+                  claimedEventKeys={claimedGameEventKeys}
+                  onItemsChange={setChecklistItemsSnapshot}
+                  onStartBoss={handleStartBoss}
+                  activeBossItemId={activeBoss?.checklistItemId ?? null}
+                  onCompleteItem={item => handleChecklistItemCompleted(item)}
+                  onStart={async (kind, category) => {
+                    const started = Boolean(await startTimer(kind, category, false));
+                    if (started) navigateToView("workspace");
+                    return started;
+                  }}
+                />
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* ==================== GAME HALL VIEW ==================== */}
+        {activeSection === "hall" && (
+          <div className="mx-auto w-full max-w-[1060px]">
+            <GameHall
+              activeTab={gameHallTab}
+              onTabChange={setGameHallTab}
+              gameSchemaReady={gameSchemaReady}
+              balanceMinutes={totals.balance}
+              character={characterProgress}
+              skills={skillTree}
+              streak={dailyStreak}
+              quests={dailyQuests}
+              claimedEventKeys={claimedGameEventKeys}
+              inventory={gameInventory}
+              wishes={gameWishes}
+              gameLedgerEvents={gameLedgerEvents}
+              checklistItems={checklistItemsSnapshot}
+              yesterdayReport={yesterdayReport}
+              yesterdayLifeDps={yesterdayLifeDps}
+              monthlySeason={monthlySeason}
+              pastMonthlySeasons={pastMonthlySeasons}
+              todaySynergyBonus={todaySynergyBonus}
+              yesterdaySynergyBonus={yesterdaySynergyBonus}
+              personalRecords={personalRecords}
+              growthLeaderboard={dpsRankings.growthLeaderboard}
+              joyLeaderboard={dpsRankings.joyLeaderboard}
+              idleTriggersToday={idleTriggersToday}
+              activeBoss={activeBoss}
+              busyKey={gameBusyKey}
+              onBuyItem={handleBuyItem}
+              onUseItem={handleUseItem}
+              onCreateWish={handleCreateWish}
+              onRedeemWish={handleRedeemWish}
+              onDeleteWish={handleDeleteWish}
+              onClaimQuest={handleClaimQuest}
+              onClaimZeroIdle={handleClaimZeroIdle}
+              onClaimSynergy={handleClaimSynergy}
+              onScrollToChecklist={() => navigateToView("checklist")}
+            />
+          </div>
+        )}
+
+        {/* ==================== TIMELINE & DATA INSIGHTS VIEW ==================== */}
+        {(activeSection === "timeline" || activeSection === "data") && (
+          <div className="space-y-4">
+            {/* Mobile Sub-tab Switcher for Review Hub */}
+            <div role="tablist" aria-label="复盘子视图" className="grid grid-cols-3 gap-1 rounded-2xl border border-line/80 bg-elevated/85 p-1 text-xs font-semibold lg:hidden">
+              {([
+                { key: "timeline" as const, label: "时间轨迹" },
+                { key: "data" as const, label: "数据看板" },
+                { key: "goals" as const, label: "目标奖励" },
+              ]).map(tab => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileReviewTab === tab.key}
+                  onClick={() => {
+                    setMobileReviewTab(tab.key);
+                    if (tab.key === "data") setActiveSection("data");
+                    else setActiveSection("timeline");
+                  }}
+                  className={`h-9 rounded-xl transition ${mobileReviewTab === tab.key ? "bg-panel text-aqua shadow-soft" : "text-slate-400 hover:text-slate-100"}`}
+                >
+                  {tab.label}
+                </button>
               ))}
             </div>
-            <p className="-mt-2 text-right text-[11px] text-slate-600">历史统计截至昨日，不包含今天</p>
-            <div className="grid grid-cols-2 gap-px overflow-hidden border-y border-line/70 bg-line/80 sm:grid-cols-4">
-              <DashboardAverageMetric label="日均积分" value={dashboardAverages.points} kind="score" tone="text-aqua" onExplain={setMetricExplanation} explanation={{ title: "日均积分", formula: "截至昨天的周期成长积分总和 ÷ 完整自然日数", details: ["近7日和近30日只使用截至昨天的完整自然日；年视图从今年1月1日算到昨天。", "中性时间和目标奖励不计入积分。"] }} />
-              <DashboardAverageMetric label="日均成长" value={dashboardAverages.growthMinutes} kind="duration" tone="text-sky-400" onExplain={setMetricExplanation} explanation={{ title: "日均成长", formula: "截至昨天的评分后成长获得时间 ÷ 完整自然日数", details: ["今天尚未结束，因此不参与平均值。", "这里使用成长评分结算后的获得时间；目标奖励不计入日均成长。"] }} />
-              <DashboardAverageMetric label="日均游玩" value={dashboardAverages.playedMinutes} kind="duration" tone="text-coral" onExplain={setMetricExplanation} explanation={{ title: "日均游玩", formula: "截至昨天的评分后实际扣除时间 ÷ 完整自然日数", details: ["今天尚未结束，因此不参与平均值。", "游玩体验评分会改变最终扣除时间，因此这里不使用原始游玩时长。"] }} />
-              <DashboardAverageMetric label="日均净结余" value={dashboardAverages.netMinutes} kind="duration" signed tone={dashboardAverages.netMinutes >= 0 ? "text-emerald-400" : "text-coral"} onExplain={setMetricExplanation} explanation={{ title: "日均净结余", formula: "（截至昨天的评分后成长获得 − 游玩扣除）÷ 完整自然日数", details: ["今天、目标奖励和时间利息均不计入这个主动收支指标。", "正数表示主动获得时间平均增加，负数表示平均减少。"] }} />
-            </div>
-            <PeriodReviewSummary review={periodReview} period={period} />
-            <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <div className="flex items-baseline gap-2">
-                <h3 className="text-sm font-semibold text-slate-300">{trendView === "overview" ? "积分与时间趋势" : "净结余趋势"}</h3>
-                <span className="text-xs text-slate-600">{period === "week" ? "近7日" : period === "month" ? "近30日" : "本年"} · 截至昨日</span>
-              </div>
-              <div role="tablist" aria-label="趋势图表模式" className="grid grid-cols-2 rounded-md bg-elevated p-0.5 text-xs font-semibold">
-                <button type="button" role="tab" aria-selected={trendView === "overview"} onClick={() => { setTrendView("overview"); setHighlightedLine(null); }} className={`h-8 rounded px-3 transition ${trendView === "overview" ? "bg-panel text-aqua shadow-sm" : "text-slate-500 hover:text-slate-300"}`}>综合趋势</button>
-                <button type="button" role="tab" aria-selected={trendView === "net"} onClick={() => { setTrendView("net"); setHighlightedLine(null); }} className={`h-8 rounded px-3 transition ${trendView === "net" ? "bg-panel text-aqua shadow-sm" : "text-slate-500 hover:text-slate-300"}`}>净结余</button>
-              </div>
-            </div>
-            <div className="relative h-72 w-full rounded-lg border border-line/60 bg-canvas/25 px-2 pt-3 sm:h-80">
-              {trendView === "overview" ? (
-                <>
-                  <span className="pointer-events-none absolute left-3 top-2 z-10 text-[10px] font-medium text-slate-500">积分</span>
-                  <span className="pointer-events-none absolute right-3 top-2 z-10 text-[10px] font-medium text-slate-500">小时</span>
-                  <ResponsiveContainer>
-                    <ComposedChart data={trendData} barCategoryGap={period === "month" ? "18%" : "24%"} margin={{ top: 20, right: 10, left: 4, bottom: 8 }}>
-                      <CartesianGrid vertical={false} stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 5" />
-                      <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} tickMargin={8} interval={period === "month" ? 5 : 0} />
-                      <YAxis yAxisId="left" width={38} axisLine={false} tickLine={false} tick={chartTick} tickMargin={7} domain={trendAxisScale?.pointDomain} ticks={trendAxisScale?.pointTicks} interval={trendAxisScale ? 0 : undefined} />
-                      <YAxis yAxisId="right" width={38} orientation="right" axisLine={false} tickLine={false} tick={chartTick} tickMargin={7} domain={trendAxisScale?.hourDomain} ticks={trendAxisScale?.hourTicks} interval={trendAxisScale ? 0 : undefined} />
-                      <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
-                      <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
-                      {period !== "year" && <ReferenceLine yAxisId="left" y={DAILY_TARGET} stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="6 4" label={{ value: "目标线", position: "insideTopRight", fill: "#F59E0B", fontSize: 11 }} />}
-                      <Bar yAxisId="left" dataKey="积分" fill="#20B8AE" name="积分" barSize={period === "month" ? 5 : 12} radius={[3, 3, 0, 0]} fillOpacity={highlightedLine === null || highlightedLine === "积分" ? 0.9 : 0.12} />
-                      <Line yAxisId="right" type="monotone" dataKey="成长" stroke="#38BDF8" strokeWidth={2} dot={false} name="成长获得(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "成长获得(小时)" ? 1 : 0.15} />
-                      <Line yAxisId="right" type="monotone" dataKey="游玩" stroke="#FF745F" strokeWidth={2} dot={false} name="游玩扣除(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "游玩扣除(小时)" ? 1 : 0.15} />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </>
-              ) : (
-                <>
-                  <span className="pointer-events-none absolute left-3 top-2 z-10 text-[10px] font-medium text-slate-500">小时</span>
-                  <div className="h-full overflow-x-auto">
-                    <div className={`h-full ${period === "month" ? "min-w-[68rem]" : period === "year" ? "min-w-[42rem]" : "min-w-0"}`}>
-                      <ResponsiveContainer>
-                        <BarChart data={trendData} barCategoryGap={period === "month" ? "28%" : "48%"} margin={{ top: 28, right: 40, left: 12, bottom: 12 }}>
-                          <CartesianGrid vertical={false} stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 5" />
-                          <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} tickMargin={8} interval={period === "month" ? 4 : 0} />
-                          <YAxis width={42} axisLine={false} tickLine={false} tick={chartTick} tickMargin={7} domain={trendNetScale.domain} ticks={trendNetScale.ticks} interval={0} />
-                          <ReferenceLine y={0} stroke="rgb(var(--chart-axis-rgb))" strokeWidth={1.5} />
-                          <Bar dataKey="结余" name="净结余" barSize={period === "month" ? 12 : 18} radius={[4, 4, 4, 4]}>
-                            {trendData.map((item, index) => <Cell key={`${item.label}-net-${index}`} fill={item.结余 >= 0 ? "#16A34A" : "#EF5B52"} />)}
-                            <LabelList dataKey="结余" content={<NetBarValueLabel />} />
-                          </Bar>
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-            <div className="grid gap-5">
-              <div>
-                <ChartHeading title="分类时间占比" meta="小时 · 截至昨日" />
-                <div className="overflow-hidden rounded-lg border border-line/60 bg-canvas/25">
-                  <div className="h-52 pt-2">
-                    <ResponsiveContainer width="100%" height="100%"><PieChart>
-                      <Pie data={categoryData} dataKey="value" nameKey="name" cx="50%" cy="46%" innerRadius={38} outerRadius={70} paddingAngle={3}>
-                        {categoryData.map(e => (<Cell key={e.name} fill={e.color} />))}
-                      </Pie>
-                      <Tooltip content={<CategoryChartTooltip />} />
-                    </PieChart></ResponsiveContainer>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line/60 px-4 py-3 sm:grid-cols-5">
-                    {categoryData.map(item => (
-                      <div key={`legend-${item.name}`} className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
-                        <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: item.color }} />
-                        <span className="truncate">{item.name}</span>
+
+            {/* Desktop Timeline + Goals Grid | Mobile Timeline or Goals */}
+            <div className={`${activeSection === "data" ? "hidden" : "grid"} grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)] lg:gap-5`}>
+              <div className={`${mobileReviewTab === "timeline" ? "block" : "hidden lg:block"} min-w-0`}>
+                <Panel id="timeline-section" className="scroll-mt-24" title="时间轨迹" icon={<Route size={20} />}>
+                  <DailyTimelineView
+                    date={timelineToday}
+                    dayLabel="今天"
+                    spans={timelineSpans}
+                    rewards={todayRewards}
+                    itemById={timelineItemById}
+                    nowMs={timerNow}
+                    expandedId={expandedTimelineId}
+                    onToggle={id => setExpandedTimelineId(current => current === id ? null : id)}
+                    onDelete={deleteItem}
+                    deletingId={deletingId}
+                    rewardRateMin={rewardRateMin}
+                    rewardRateMax={rewardRateMax}
+                  />
+
+                  <details className="group/day border-t border-line/80 pt-1">
+                    <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-2 text-left transition hover:bg-elevated/70">
+                      <div>
+                        <p className="font-semibold text-slate-200">昨天</p>
+                        <p className="mt-1 text-xs tabular-nums text-slate-500">{formatBusinessDate(timelineYesterday, "month-day")}</p>
                       </div>
+                      <div className="flex items-center gap-3 text-right">
+                        <div className="text-xs leading-5 text-slate-400">
+                          <p className="flex items-baseline justify-end gap-1"><span>成长</span><TimelineDurationAmount seconds={yesterdayTimelineSummary.growthSeconds} /></p>
+                          <p className="flex items-baseline justify-end gap-1"><span>游玩</span><TimelineDurationAmount seconds={yesterdayTimelineSummary.playSeconds} /></p>
+                          {yesterdayTimelineSummary.neutralSeconds > 0 && <p className="flex items-baseline justify-end gap-1"><span>中性</span><TimelineDurationAmount seconds={yesterdayTimelineSummary.neutralSeconds} /></p>}
+                        </div>
+                        <ChevronDown size={18} className="text-slate-500 transition-transform group-open/day:rotate-180" />
+                      </div>
+                    </summary>
+                    <div className="pt-4">
+                      <DailyTimelineView
+                        date={timelineYesterday}
+                        dayLabel="昨天"
+                        spans={timelineSpans}
+                        rewards={yesterdayRewards}
+                        itemById={timelineItemById}
+                        nowMs={timerNow}
+                        expandedId={expandedTimelineId}
+                        onToggle={id => setExpandedTimelineId(current => current === id ? null : id)}
+                        onDelete={deleteItem}
+                        deletingId={deletingId}
+                        rewardRateMin={rewardRateMin}
+                        rewardRateMax={rewardRateMax}
+                        hideHeader
+                      />
+                    </div>
+                  </details>
+
+                  {olderHistory.length > 0 && selectedHistoricalDay && (
+                    <details className="group/older border-t border-line/80 pt-1">
+                      <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-2 text-left transition hover:bg-elevated/70">
+                        <div>
+                          <p className="font-semibold text-slate-200">历史回看</p>
+                          <p className="mt-1 text-xs tabular-nums text-slate-500">{formatBusinessDate(selectedHistoricalDay, "month-day")} · 选择日期查看当日轨迹</p>
+                        </div>
+                        <ChevronDown size={18} className="shrink-0 text-slate-500 transition-transform group-open/older:rotate-180" />
+                      </summary>
+                      <div className="pt-4">
+                        <div className="flex items-center gap-2 rounded-xl border border-line/80 bg-elevated/45 p-2">
+                          <button
+                            type="button"
+                            aria-label="查看前一天"
+                            title="前一天"
+                            disabled={selectedHistoricalDate <= historicalDateMin}
+                            onClick={() => shiftHistoricalDate(-1)}
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-line bg-canvas text-slate-300 transition hover:border-aqua/45 hover:text-aqua disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            <ChevronLeft size={19} />
+                          </button>
+                          <HistoricalDatePicker
+                            value={selectedHistoricalDate}
+                            min={historicalDateMin}
+                            max={historicalDateMax}
+                            goldenDates={goldenBalanceDates}
+                            onChange={chooseHistoricalDate}
+                          />
+                          <button
+                            type="button"
+                            aria-label="查看后一天"
+                            title="后一天"
+                            disabled={selectedHistoricalDate >= historicalDateMax}
+                            onClick={() => shiftHistoricalDate(1)}
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-line bg-canvas text-slate-300 transition hover:border-aqua/45 hover:text-aqua disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            <ChevronRight size={19} />
+                          </button>
+                        </div>
+                        {(() => {
+                          const dayDps = dailyLifeDpsMap.get(selectedHistoricalDate);
+                          if (!dayDps || dayDps.totalActiveHours <= 0) return null;
+                          return (
+                            <div className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${dayDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.08]" : "border-line/70 bg-elevated/40"}`}>
+                              <span className="tabular-nums text-slate-300">
+                                当日密度 <strong className={dayDps.rank.tone}>{dayDps.lifeDps} /10（{dayDps.rank.shortLabel}）</strong>
+                                {" · "}成长 <span className="text-aqua">{dayDps.growthDps}</span> / 娱乐 <span className="text-coral">{dayDps.joyDps}</span>
+                              </span>
+                              {dayDps.synergyActive && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                                  <Sparkles size={11} />✦ 黄金平衡日 ×1.15
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        <div className="pt-4">
+                          <DailyTimelineView
+                            date={selectedHistoricalDay}
+                            dayLabel={["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][businessDateParts(selectedHistoricalDay).weekday]}
+                            spans={timelineSpans}
+                            rewards={selectedHistoricalRewards}
+                            itemById={timelineItemById}
+                            nowMs={timerNow}
+                            expandedId={expandedTimelineId}
+                            onToggle={id => setExpandedTimelineId(current => current === id ? null : id)}
+                            onDelete={deleteItem}
+                            deletingId={deletingId}
+                            rewardRateMin={rewardRateMin}
+                            rewardRateMax={rewardRateMax}
+                          />
+                        </div>
+                      </div>
+                    </details>
+                  )}
+                </Panel>
+              </div>
+
+              <div className={`${mobileReviewTab === "goals" ? "block" : "hidden lg:block"} min-w-0`}>
+                <Panel title="目标奖励" icon={<Gift size={20} />}>
+                  <div className="divide-y divide-line/70">
+                    {goalProgress.map((goal, index) => {
+                      const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
+                      const reached = goal.currentPoints >= goal.targetPoints;
+                      const hasStartedNewRound = goal.type !== "daily" && Boolean(goal.latestReward);
+                      return (
+                        <div key={goal.type} className={`${index >= 2 && !showLongGoals ? "hidden sm:block" : ""} py-4 first:pt-0 last:pb-0`}>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border text-xs font-bold ${goal.dailyClaimed ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{goal.dailyClaimed ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <p className="font-semibold text-slate-100">{goal.label}</p>
+                                  <span className="text-xs font-semibold text-slate-500">奖励 {Number((goal.bonusRate * 100).toFixed(1))}%</span>
+                                </div>
+                                <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} {goal.type === "daily" ? "今日积分" : "本轮积分"}</p>
+                                {goal.type !== "daily" && (
+                                  <>
+                                    <p className="mt-1 text-xs tabular-nums text-slate-500">
+                                      本轮日均 <span className="font-semibold text-slate-300">{goal.recordedDays > 0 ? `${formatMinutes(goal.currentDailyAverage)}分` : "暂无"}</span> · 已记录 <span className="font-semibold text-slate-300">{goal.recordedDays}天</span> / 目标 {formatMinutes(goal.targetPoints / goal.days)}分
+                                    </p>
+                                    {!reached && goal.remainingDays > 0 && (
+                                      <p className="mt-1 text-xs tabular-nums text-slate-500">
+                                        接下来 <span className="font-semibold text-slate-300">{goal.remainingDays}天</span>日均 <span className="font-semibold text-aqua">{formatMinutes(goal.requiredDailyPoints)}分</span> 即可达标
+                                      </p>
+                                    )}
+                                    {!reached && goal.remainingDays === 0 && (
+                                      <p className="mt-1 text-xs tabular-nums text-slate-500">
+                                        本轮记录天数已满，仍需 <span className="font-semibold text-aqua">{formatMinutes(goal.remainingPoints)}分</span>
+                                      </p>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <p className={`text-sm font-semibold tabular-nums ${goal.dailyClaimed ? "text-emerald-400" : "text-aqua"}`}>+{formatMinutes(goal.bonusPoints)} 分</p>
+                              <p className="mt-1 text-xs tabular-nums text-slate-500">
+                                {goal.dailyClaimed
+                                  ? `储藏 +${formatRewardHours(Number(goal.latestReward?.earned_minutes || 0))} 小时`
+                                  : `储藏 +${formatRewardRange(goal.minimumEarnedMinutes / 60, goal.maximumEarnedMinutes / 60)} 小时`}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-elevated">
+                            <div className={`h-full rounded-full transition-[width] ${goal.dailyClaimed ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-3 text-xs">
+                            <span className="text-slate-500">{goal.dailyClaimed ? "今日奖励已领取" : reached ? "已达到本轮积分要求" : `还差 ${formatMinutes(goal.targetPoints - goal.currentPoints)} 分`}</span>
+                            <span className={goal.dailyClaimed ? "text-emerald-400" : reached && !goalSchemaReady ? "text-coral" : "text-slate-500"}>
+                              {goal.dailyClaimed ? "明日开始新一轮" : reached ? goalSchemaReady ? "自动发放中" : "等待数据库升级" : hasStartedNewRound ? "新一轮进行中" : "未达标"}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <button type="button" aria-expanded={showLongGoals} onClick={() => setShowLongGoals(current => !current)} className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-line bg-elevated text-sm font-semibold text-slate-300 transition hover:border-slate-500 hover:text-slate-100 sm:hidden">
+                    {showLongGoals ? "收起长期目标" : "查看月度、季度与年度目标"}
+                    <ChevronDown className={`transition-transform ${showLongGoals ? "rotate-180" : ""}`} size={17} />
+                  </button>
+                </Panel>
+              </div>
+            </div>
+
+            {/* Data Analytics Dashboard (Desktop Data View | Mobile Review -> Data) */}
+            {activeSection === "data" && (
+              <div className="mx-auto w-full max-w-[1080px]">
+                <Panel id="data-section" className="scroll-mt-24" title="数据洞察看板" icon={<BarChart3 size={20} />}>
+                  <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-elevated p-1">
+                    {(["week", "month", "year"] as Period[]).map(p => (
+                      <button key={p} onClick={() => setPeriod(p)} className={`h-10 rounded-lg text-sm font-semibold transition ${period === p ? "bg-aqua text-ink shadow-sm" : "text-slate-400 hover:text-slate-100"}`}>{p === "week" ? "近7日" : p === "month" ? "近30日" : "本年"}</button>
                     ))}
                   </div>
-                </div>
+                  <p className="-mt-2 text-right text-[11px] text-slate-500">历史统计截至昨日，不包含今天</p>
+                  <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line/70 bg-line/80 sm:grid-cols-4">
+                    <DashboardAverageMetric label="日均积分" value={dashboardAverages.points} kind="score" tone="text-aqua" onExplain={setMetricExplanation} explanation={{ title: "日均积分", formula: "截至昨天的周期成长积分总和 ÷ 完整自然日数", details: ["近7日和近30日只使用截至昨天的完整自然日；年视图从今年1月1日算到昨天。", "中性时间和目标奖励不计入积分。"] }} />
+                    <DashboardAverageMetric label="日均成长" value={dashboardAverages.growthMinutes} kind="duration" tone="text-sky-400" onExplain={setMetricExplanation} explanation={{ title: "日均成长", formula: "截至昨天的评分后成长获得时间 ÷ 完整自然日数", details: ["今天尚未结束，因此不参与平均值。", "这里使用成长评分结算后的获得时间；目标奖励不计入日均成长。"] }} />
+                    <DashboardAverageMetric label="日均游玩" value={dashboardAverages.playedMinutes} kind="duration" tone="text-coral" onExplain={setMetricExplanation} explanation={{ title: "日均游玩", formula: "截至昨天的评分后实际扣除时间 ÷ 完整自然日数", details: ["今天尚未结束，因此不参与平均值。", "游玩体验评分会改变最终扣除时间，因此这里不使用原始游玩时长。"] }} />
+                    <DashboardAverageMetric label="日均净结余" value={dashboardAverages.netMinutes} kind="duration" signed tone={dashboardAverages.netMinutes >= 0 ? "text-emerald-400" : "text-coral"} onExplain={setMetricExplanation} explanation={{ title: "日均净结余", formula: "（截至昨天的评分后成长获得 − 游玩扣除）÷ 完整自然日数", details: ["今天、目标奖励和时间利息均不计入这个主动收支指标。", "正数表示主动获得时间平均增加，负数表示平均减少。"] }} />
+                  </div>
+                  <PeriodReviewSummary review={periodReview} period={period} />
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-baseline gap-2">
+                      <h3 className="text-sm font-semibold text-slate-300">{trendView === "overview" ? "积分与时间趋势" : "净结余趋势"}</h3>
+                      <span className="text-xs text-slate-500">{period === "week" ? "近7日" : period === "month" ? "近30日" : "本年"} · 截至昨日</span>
+                    </div>
+                    <div role="tablist" aria-label="趋势图表模式" className="grid grid-cols-2 rounded-lg bg-elevated p-0.5 text-xs font-semibold">
+                      <button type="button" role="tab" aria-selected={trendView === "overview"} onClick={() => { setTrendView("overview"); setHighlightedLine(null); }} className={`h-8 rounded-md px-3 transition ${trendView === "overview" ? "bg-panel text-aqua shadow-sm" : "text-slate-500 hover:text-slate-300"}`}>综合趋势</button>
+                      <button type="button" role="tab" aria-selected={trendView === "net"} onClick={() => { setTrendView("net"); setHighlightedLine(null); }} className={`h-8 rounded-md px-3 transition ${trendView === "net" ? "bg-panel text-aqua shadow-sm" : "text-slate-500 hover:text-slate-300"}`}>净结余</button>
+                    </div>
+                  </div>
+                  <div className="relative h-72 w-full rounded-xl border border-line/60 bg-canvas/30 px-2 pt-3 sm:h-80">
+                    {trendView === "overview" ? (
+                      <>
+                        <span className="pointer-events-none absolute left-3 top-2 z-10 text-[10px] font-medium text-slate-500">积分</span>
+                        <span className="pointer-events-none absolute right-3 top-2 z-10 text-[10px] font-medium text-slate-500">小时</span>
+                        <ResponsiveContainer>
+                          <ComposedChart data={trendData} barCategoryGap={period === "month" ? "18%" : "24%"} margin={{ top: 20, right: 10, left: 4, bottom: 8 }}>
+                            <CartesianGrid vertical={false} stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 5" />
+                            <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} tickMargin={8} interval={period === "month" ? 5 : 0} />
+                            <YAxis yAxisId="left" width={38} axisLine={false} tickLine={false} tick={chartTick} tickMargin={7} domain={trendAxisScale?.pointDomain} ticks={trendAxisScale?.pointTicks} interval={trendAxisScale ? 0 : undefined} />
+                            <YAxis yAxisId="right" width={38} orientation="right" axisLine={false} tickLine={false} tick={chartTick} tickMargin={7} domain={trendAxisScale?.hourDomain} ticks={trendAxisScale?.hourTicks} interval={trendAxisScale ? 0 : undefined} />
+                            <Tooltip contentStyle={chartTooltipStyle} labelStyle={chartLabelStyle} />
+                            <Legend formatter={value => <span className="text-slate-300">{value}</span>} onMouseEnter={entry => setHighlightedLine(String(entry.value ?? ""))} onMouseLeave={() => setHighlightedLine(null)} />
+                            {period !== "year" && <ReferenceLine yAxisId="left" y={DAILY_TARGET} stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="6 4" label={{ value: "目标线", position: "insideTopRight", fill: "#F59E0B", fontSize: 11 }} />}
+                            <Bar yAxisId="left" dataKey="积分" fill="#20B8AE" name="积分" barSize={period === "month" ? 5 : 12} radius={[3, 3, 0, 0]} fillOpacity={highlightedLine === null || highlightedLine === "积分" ? 0.9 : 0.12} />
+                            <Line yAxisId="right" type="monotone" dataKey="成长" stroke="#38BDF8" strokeWidth={2} dot={false} name="成长获得(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "成长获得(小时)" ? 1 : 0.15} />
+                            <Line yAxisId="right" type="monotone" dataKey="游玩" stroke="#FF745F" strokeWidth={2} dot={false} name="游玩扣除(小时)" strokeOpacity={highlightedLine === null || highlightedLine === "游玩扣除(小时)" ? 1 : 0.15} />
+                          </ComposedChart>
+                        </ResponsiveContainer>
+                      </>
+                    ) : (
+                      <>
+                        <span className="pointer-events-none absolute left-3 top-2 z-10 text-[10px] font-medium text-slate-500">小时</span>
+                        <div className="h-full overflow-x-auto">
+                          <div className={`h-full ${period === "month" ? "min-w-[68rem]" : period === "year" ? "min-w-[42rem]" : "min-w-0"}`}>
+                            <ResponsiveContainer>
+                              <BarChart data={trendData} barCategoryGap={period === "month" ? "28%" : "48%"} margin={{ top: 28, right: 40, left: 12, bottom: 12 }}>
+                                <CartesianGrid vertical={false} stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 5" />
+                                <XAxis dataKey="label" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={chartTick} tickMargin={8} interval={period === "month" ? 4 : 0} />
+                                <YAxis width={42} axisLine={false} tickLine={false} tick={chartTick} tickMargin={7} domain={trendNetScale.domain} ticks={trendNetScale.ticks} interval={0} />
+                                <ReferenceLine y={0} stroke="rgb(var(--chart-axis-rgb))" strokeWidth={1.5} />
+                                <Bar dataKey="结余" name="净结余" barSize={period === "month" ? 12 : 18} radius={[4, 4, 4, 4]}>
+                                  {trendData.map((item, index) => <Cell key={`${item.label}-net-${index}`} fill={item.结余 >= 0 ? "#16A34A" : "#EF5B52"} />)}
+                                  <LabelList dataKey="结余" content={<NetBarValueLabel />} />
+                                </Bar>
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                    <div>
+                      <ChartHeading title="分类时间占比" meta="小时 · 截至昨日" />
+                      <div className="overflow-hidden rounded-xl border border-line/60 bg-canvas/30">
+                        <div className="h-52 pt-2">
+                          <ResponsiveContainer width="100%" height="100%"><PieChart>
+                            <Pie data={categoryData} dataKey="value" nameKey="name" cx="50%" cy="46%" innerRadius={38} outerRadius={70} paddingAngle={3}>
+                              {categoryData.map(e => (<Cell key={e.name} fill={e.color} />))}
+                            </Pie>
+                            <Tooltip content={<CategoryChartTooltip />} />
+                          </PieChart></ResponsiveContainer>
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line/60 px-4 py-3 sm:grid-cols-3">
+                          {categoryData.map(item => (
+                            <div key={`legend-${item.name}`} className="flex min-w-0 items-center gap-2 text-xs text-slate-400">
+                              <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: item.color }} />
+                              <span className="truncate">{item.name}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <div>
+                      <ChartHeading title="分类时长对比" meta="小时 · 截至昨日" />
+                      <div className="h-64 rounded-xl border border-line/60 bg-canvas/30 pt-2">
+                        <ResponsiveContainer width="100%" height="100%"><BarChart data={categoryData} margin={{ top: 12, right: 8, left: -24, bottom: 0 }}>
+                          <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
+                          <XAxis dataKey="name" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={{ ...chartTick, fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={chartTick} />
+                          <Tooltip content={<CategoryChartTooltip />} />
+                          <Bar dataKey="value" name="小时" radius={[8, 8, 0, 0]}>
+                            {categoryData.map(e => (<Cell key={e.name} fill={e.color} />))}
+                          </Bar>
+                        </BarChart></ResponsiveContainer>
+                      </div>
+                    </div>
+                  </div>
+                </Panel>
               </div>
-              <div>
-                <ChartHeading title="分类时长对比" meta="小时 · 截至昨日" />
-                <div className="h-64 rounded-lg border border-line/60 bg-canvas/25 pt-2">
-                <ResponsiveContainer width="100%" height="100%"><BarChart data={categoryData} margin={{ top: 12, right: 8, left: -24, bottom: 0 }}>
-                  <CartesianGrid stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 4" />
-                  <XAxis dataKey="name" axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }} tickLine={false} tick={{ ...chartTick, fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={chartTick} />
-                  <Tooltip content={<CategoryChartTooltip />} />
-                  <Bar dataKey="value" name="小时" radius={[8, 8, 0, 0]}>
-                    {categoryData.map(e => (<Cell key={e.name} fill={e.color} />))}
-                  </Bar>
-                </BarChart></ResponsiveContainer>
-                </div>
-              </div>
-            </div>
-            </div>
-          </Panel>
-
-        </section>
+            )}
+          </div>
+        )}
       </main>
-      <nav aria-label="手机快捷导航" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-panel/95 px-2 pt-2 shadow-[0_-10px_30px_rgb(0_0_0_/_0.18)] backdrop-blur-xl lg:hidden" style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}>
-        <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
+
+      {/* Mobile Floating Glass Bottom Navigation Bar */}
+      <nav aria-label="手机快捷导航" className="fixed inset-x-0 bottom-0 z-40 px-3 pt-2 lg:hidden" style={{ paddingBottom: "max(0.6rem, env(safe-area-inset-bottom))" }}>
+        <div className="mx-auto grid max-w-md grid-cols-4 gap-1 rounded-2xl border border-line/90 bg-panel/92 p-1.5 shadow-[0_10px_35px_rgb(0_0_0_/_0.35)] backdrop-blur-xl">
           {([
-            { key: "timer" as const, label: "计时", icon: Clock3, target: "timer-section" },
-            { key: "time" as const, label: "时间", icon: Grid3X3, target: "time-section" },
-            { key: "checklist" as const, label: "清单", icon: ListChecks, target: "checklist-section" },
-            { key: "hall" as const, label: "大厅", icon: Gamepad2, target: "game-hall-section", badge: pendingGameRewardsCount },
-            { key: "data" as const, label: "数据", icon: BarChart3, target: "data-section" },
+            { key: "workspace" as const, label: "工作台", icon: Clock3 },
+            { key: "checklist" as const, label: "任务", icon: ListChecks },
+            { key: "hall" as const, label: "大厅", icon: Gamepad2, badge: pendingGameRewardsCount },
+            { key: "timeline" as const, label: "复盘", icon: BarChart3 },
           ]).map(item => {
             const Icon = item.icon;
-            const selected = activeSection === item.key;
+            const selected =
+              item.key === "timeline"
+                ? activeSection === "timeline" || activeSection === "data"
+                : activeSection === item.key;
             return (
-              <button key={item.key} aria-current={selected ? "page" : undefined} onClick={() => scrollToSection(item.target, item.key === "data" ? () => setShowDashboard(true) : undefined)} className={`relative flex min-h-12 flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${selected ? "bg-aqua/10 text-aqua" : "text-slate-400 hover:bg-elevated hover:text-aqua"}`}>
-                <Icon size={18} /><span>{item.label}</span>
-                {Boolean(item.badge) && <span className="absolute right-3 top-2 h-2 w-2 rounded-full bg-coral" />}
-                {selected && <span className="absolute bottom-0 h-0.5 w-5 rounded-full bg-aqua" />}
+              <button
+                key={item.key}
+                type="button"
+                aria-current={selected ? "page" : undefined}
+                onClick={() => {
+                  if (item.key === "timeline") {
+                    navigateToView(mobileReviewTab === "data" ? "data" : "timeline");
+                  } else {
+                    navigateToView(item.key);
+                  }
+                }}
+                className={`relative flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition ${
+                  selected
+                    ? "bg-aqua/15 text-aqua"
+                    : "text-slate-400 hover:bg-elevated/70 hover:text-slate-100"
+                }`}
+              >
+                <Icon size={18} />
+                <span>{item.label}</span>
+                {Boolean(item.badge) && (
+                  <span className="absolute right-3.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-coral px-1 text-[9px] font-bold text-white">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -4337,10 +4605,10 @@ function QuotaPanel({
   const remainingDailyPoints = Math.max(0, DAILY_TARGET - todayPoints);
   const estimatedGrowthMinutes = estimateGrowthMinutes(remainingDailyPoints, estimatedGrowthPointsPerHour);
   return (
-    <section id="time-section" className="order-4 scroll-mt-24 rounded-lg border border-line/90 bg-panel p-4 shadow-deep sm:p-5 lg:order-2">
-      <div className="mb-2 flex items-center gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-elevated text-aqua"><Gauge size={20} /></div>
-        <h2 className="text-base font-semibold text-slate-100">游玩额度</h2>
+    <section id="time-section" className="surface-card scroll-mt-24 p-4 sm:p-5">
+      <div className="mb-3 flex items-center gap-3">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-aqua/25 bg-aqua/10 text-aqua"><Gauge size={19} /></div>
+        <h2 className="text-base font-semibold text-slate-100">游玩额度与复利</h2>
       </div>
       <div className="grid w-full grid-cols-2 gap-y-3 sm:grid-cols-[minmax(0,1.15fr)_minmax(0,0.9fr)_minmax(0,0.8fr)] sm:gap-y-0">
         <div className="min-w-0 border-r border-line pr-4 sm:pr-6">
@@ -4881,9 +5149,9 @@ function DailyTimelineView({
 
 function Panel({ title, icon, children, className = "", id }: { title: string; icon: React.ReactNode; children: React.ReactNode; className?: string; id?: string }) {
   return (
-    <section id={id} className={`rounded-lg border border-line/90 bg-panel p-4 shadow-deep sm:p-5 ${className}`}>
-      <div className="mb-5 flex items-center gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-elevated text-aqua">{icon}</div>
+    <section id={id} className={`surface-card p-4 sm:p-5 ${className}`}>
+      <div className="mb-4 flex items-center gap-3">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line/80 bg-elevated/90 text-aqua">{icon}</div>
         <h2 className="text-base font-semibold text-slate-100">{title}</h2>
       </div>
       <div className="flex flex-col gap-4">{children}</div>

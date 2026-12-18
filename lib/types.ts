@@ -119,6 +119,7 @@ export type UserSettings = {
    | "boss_reward"
    | "zero_idle_reward"
    | "synergy_reward"
+   | "checklist_reward"
    | "shop_purchase"
    | "wish_redeem";
 

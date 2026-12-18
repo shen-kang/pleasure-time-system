@@ -1,11 +1,40 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const CHECKLIST_CATEGORIES = [
-  { key: "micro", label: "微行动", placeholder: "记下一件小事" },
-  { key: "focus", label: "专注事项", placeholder: "有什么想推进的事？" },
+  { key: "focus", label: "专注事项", placeholder: "添加一项专注任务（完成后自动赠送娱乐时间）" },
+  { key: "micro", label: "微行动", placeholder: "记下一件顺手能做的小事" },
   { key: "joy", label: "快乐清单", placeholder: "记下想体验的快乐" },
   { key: "shopping", label: "待买物品", placeholder: "想买什么？" },
 ] as const;
+
+export const MAX_CHECKLIST_REWARD_MINUTES = 240;
+
+export const DEFAULT_CHECKLIST_REWARD_MINUTES: Record<ChecklistCategory, number> = {
+  focus: 15,
+  micro: 5,
+  joy: 0,
+  shopping: 0,
+};
+
+export const CHECKLIST_REWARD_PRESETS: Record<ChecklistCategory, readonly number[]> = {
+  focus: [0, 10, 15, 30, 45, 60],
+  micro: [0, 5, 10, 15, 20],
+  joy: [0, 5, 10],
+  shopping: [0, 5, 10],
+};
+
+export function checklistRewardEventKey(itemId: string): string {
+  return `checklist-${itemId}`;
+}
+
+export function normalizeChecklistRewardMinutes(value: unknown): number {
+  if (value === null || value === undefined || value === "") return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > MAX_CHECKLIST_REWARD_MINUTES) {
+    throw new Error(`完工赠送娱乐时间需在 0–${MAX_CHECKLIST_REWARD_MINUTES} 分钟之间`);
+  }
+  return Number(num.toFixed(1));
+}
 
 export type ChecklistCategory = typeof CHECKLIST_CATEGORIES[number]["key"];
 export type ChecklistItem = {
@@ -20,8 +49,11 @@ export type ChecklistItem = {
   created_at: string;
   updated_at: string;
   sort_order?: number | null;
+  reward_minutes?: number | null;
 };
-export type ChecklistDraft = Pick<ChecklistItem, "category" | "title" | "next_step" | "notes">;
+export type ChecklistDraft = Pick<ChecklistItem, "category" | "title" | "next_step" | "notes"> & {
+  reward_minutes?: number | null;
+};
 
 export function validateChecklistDraft(draft: ChecklistDraft): ChecklistDraft {
   if (!CHECKLIST_CATEGORIES.some(category => category.key === draft.category)) throw new Error("请选择清单分类");
@@ -30,7 +62,8 @@ export function validateChecklistDraft(draft: ChecklistDraft): ChecklistDraft {
   const notes = draft.notes.trim();
   if (!title || title.length > 200) throw new Error("事项名称需为 1–200 个字");
   if (next_step.length > 500 || notes.length > 2000) throw new Error("下一步最多 500 字，备注最多 2000 字");
-  return { category: draft.category, title, next_step, notes };
+  const reward_minutes = normalizeChecklistRewardMinutes(draft.reward_minutes ?? 0);
+  return { category: draft.category, title, next_step, notes, reward_minutes };
 }
 
 export function isChecklistItem(value: unknown): value is ChecklistItem {
@@ -42,6 +75,7 @@ export function isChecklistItem(value: unknown): value is ChecklistItem {
     || typeof row.next_step !== "string" || typeof row.notes !== "string"
     || !date(row.created_at) || !date(row.updated_at)
     || !(row.sort_order == null || (Number.isSafeInteger(row.sort_order) && row.sort_order >= 0))
+    || !(row.reward_minutes == null || (typeof row.reward_minutes === "number" && Number.isFinite(row.reward_minutes) && row.reward_minutes >= 0 && row.reward_minutes <= MAX_CHECKLIST_REWARD_MINUTES))
     || !(row.completed_at === null || date(row.completed_at))
     || !(row.deleted_at === null || date(row.deleted_at))) return false;
   try { validateChecklistDraft(row); return true; } catch { return false; }
