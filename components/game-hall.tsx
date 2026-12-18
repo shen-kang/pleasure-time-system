@@ -33,7 +33,22 @@ import {
   type SkillNode,
   type YesterdayReport,
 } from "@/lib/gamification";
-import type { ActivityDpsRankingRow, LifeDpsSummary, PersonalRecords } from "@/lib/life-dps";
+import type {
+  ActivityDpsRankingRow,
+  LifeDpsSummary,
+  MonthlySeasonSummary,
+  PastMonthlySeason,
+  PersonalRecords,
+} from "@/lib/life-dps";
+
+export type SynergyClaimTarget = {
+  dateKey: string;
+  label: string;
+  summary: LifeDpsSummary;
+  bonusPoints: number;
+  bonusMinutes: number;
+  eventKey: string;
+};
 import type { ChecklistItem } from "@/lib/checklist";
 import type { ActiveBossTarget, GameInventory, GameItemKey, GameLedgerEvent, GameWish } from "@/lib/types";
 
@@ -55,7 +70,10 @@ type Props = {
   checklistItems: ChecklistItem[];
   yesterdayReport: YesterdayReport;
   yesterdayLifeDps: LifeDpsSummary;
-  seasonLifeDps: LifeDpsSummary;
+  monthlySeason: MonthlySeasonSummary;
+  pastMonthlySeasons: PastMonthlySeason[];
+  todaySynergyBonus: SynergyClaimTarget;
+  yesterdaySynergyBonus: SynergyClaimTarget;
   personalRecords: PersonalRecords;
   growthLeaderboard: ActivityDpsRankingRow[];
   joyLeaderboard: ActivityDpsRankingRow[];
@@ -69,6 +87,7 @@ type Props = {
   onDeleteWish: (wishId: string) => Promise<void>;
   onClaimQuest: (quest: DailyQuest) => Promise<void>;
   onClaimZeroIdle: (report: YesterdayReport) => Promise<void>;
+  onClaimSynergy: (target: SynergyClaimTarget) => Promise<void>;
   onScrollToChecklist: () => void;
 };
 
@@ -92,7 +111,10 @@ export function GameHall({
   checklistItems,
   yesterdayReport,
   yesterdayLifeDps,
-  seasonLifeDps,
+  monthlySeason,
+  pastMonthlySeasons,
+  todaySynergyBonus,
+  yesterdaySynergyBonus,
   personalRecords,
   growthLeaderboard,
   joyLeaderboard,
@@ -106,6 +128,7 @@ export function GameHall({
   onDeleteWish,
   onClaimQuest,
   onClaimZeroIdle,
+  onClaimSynergy,
   onScrollToChecklist,
 }: Props) {
   const [wishTitle, setWishTitle] = useState("");
@@ -115,7 +138,15 @@ export function GameHall({
   const claimableQuestCount = quests.filter(q => q.completed && !claimedEventKeys.has(q.eventKey)).length;
   const zeroIdleClaimed = claimedEventKeys.has(yesterdayReport.zeroIdleEventKey);
   const zeroIdleClaimable = yesterdayReport.zeroIdleEligible && !zeroIdleClaimed;
-  const pendingRewardsCount = claimableQuestCount + (zeroIdleClaimable ? 1 : 0);
+  const todaySynergyClaimed = claimedEventKeys.has(todaySynergyBonus.eventKey);
+  const todaySynergyClaimable = todaySynergyBonus.bonusMinutes > 0 && !todaySynergyClaimed;
+  const yesterdaySynergyClaimed = claimedEventKeys.has(yesterdaySynergyBonus.eventKey);
+  const yesterdaySynergyClaimable = yesterdaySynergyBonus.bonusMinutes > 0 && !yesterdaySynergyClaimed;
+  const pendingRewardsCount =
+    claimableQuestCount
+    + (zeroIdleClaimable ? 1 : 0)
+    + (todaySynergyClaimable ? 1 : 0)
+    + (yesterdaySynergyClaimable ? 1 : 0);
 
   const openWishes = wishes.filter(w => !w.redeemed_at);
   const redeemedWishes = wishes.filter(w => Boolean(w.redeemed_at));
@@ -232,25 +263,43 @@ export function GameHall({
       {/* Tab 0: Life DPS & Happiness Formula Leaderboards */}
       {activeTab === "dps" && (
         <div className="mt-4 space-y-4">
-          <div className={`rounded-lg border p-4 ${seasonLifeDps.rank.border} bg-elevated/55`}>
-            <div className="flex items-center justify-between gap-3">
+          <div className={`rounded-lg border p-4 ${monthlySeason.summary.rank.border} bg-elevated/55`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-xs text-slate-400">近 30 日赛季段位 · 单位时间生命密度</p>
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span className={`text-xl font-bold ${seasonLifeDps.rank.tone}`}>{seasonLifeDps.rank.label}</span>
-                  <span className="text-sm font-semibold tabular-nums text-slate-100">{seasonLifeDps.lifeDps} 分/h</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-canvas/70 px-1.5 py-0.5 font-mono text-[11px] font-bold text-aqua">
+                    {monthlySeason.seasonCode}
+                  </span>
+                  <p className="text-xs font-semibold text-slate-300">{monthlySeason.monthLabel} · 每月 1 日归零冲榜</p>
+                </div>
+                <div className="mt-1.5 flex items-baseline gap-2">
+                  <span className={`text-xl font-bold ${monthlySeason.summary.rank.tone}`}>{monthlySeason.summary.rank.label}</span>
+                  <span className="text-sm font-semibold tabular-nums text-slate-100">{monthlySeason.summary.lifeDps} 分/h</span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  成长密度 <span className="text-aqua">{seasonLifeDps.growthDps} 分/h</span> · 娱乐密度{" "}
-                  <span className="text-coral">{seasonLifeDps.joyDps} 分/h</span>
+                  成长密度 <span className="text-aqua">{monthlySeason.summary.growthDps} 分/h</span> · 娱乐密度{" "}
+                  <span className="text-coral">{monthlySeason.summary.joyDps} 分/h</span> · 黄金平衡{" "}
+                  <span className="font-semibold text-amber-300">{monthlySeason.goldenBalanceDays} 天</span>
                 </p>
               </div>
               <div className="text-right text-xs tabular-nums text-slate-400">
-                <p>{seasonLifeDps.rank.nextMinDps ? `冲刺下一段位` : "已达最高段位"}</p>
+                <p>
+                  {monthlySeason.daysRemaining > 0
+                    ? `距下月重置 ${monthlySeason.daysRemaining} 天`
+                    : "本月收官日"}
+                </p>
                 <p className="mt-0.5 font-semibold text-aqua">
-                  {seasonLifeDps.rank.nextMinDps ? `需 ${seasonLifeDps.rank.nextMinDps} 分/h` : "18+ 分/h"}
+                  {monthlySeason.rankProgress.nextTarget
+                    ? `冲刺 ${monthlySeason.rankProgress.nextTarget} 分/h（差 ${monthlySeason.rankProgress.remainingDps}）`
+                    : "已登顶王者段位 18+"}
                 </p>
               </div>
+            </div>
+            <div className="mt-3 h-2 overflow-hidden rounded-full bg-canvas/70">
+              <div
+                className="h-full rounded-full bg-aqua transition-[width]"
+                style={{ width: `${Math.round(monthlySeason.rankProgress.progressRatio * 100)}%` }}
+              />
             </div>
           </div>
 
@@ -334,6 +383,32 @@ export function GameHall({
               )}
             </div>
           </div>
+
+          {pastMonthlySeasons.length > 0 && (
+            <div className="rounded-lg border border-line bg-elevated/35 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-300">历史月度赛季荣誉墙</p>
+                <span className="text-[11px] text-slate-500">近 {pastMonthlySeasons.length} 个自然月</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {pastMonthlySeasons.map(season => (
+                  <div
+                    key={season.monthKey}
+                    className={`rounded-md border bg-canvas/40 px-2.5 py-2 text-xs ${season.summary.rank.border}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-mono text-[10px] text-slate-400">{season.seasonCode}</span>
+                      <span className={`font-bold ${season.summary.rank.tone}`}>{season.summary.rank.shortLabel}</span>
+                    </div>
+                    <p className="mt-1 font-semibold tabular-nums text-slate-100">{season.summary.lifeDps} 分/h</p>
+                    <p className="mt-0.5 text-[10px] tabular-nums text-slate-500">
+                      {season.activeDays} 天活跃 · ✦ {season.goldenBalanceDays} 金日
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -530,6 +605,54 @@ export function GameHall({
                   去选 Boss
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* Golden Balance Day (x1.15) Real Bonus */}
+          <div className="rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-amber-300">
+                  <Sparkles size={16} />
+                  <p className="text-sm font-semibold">黄金平衡日 ×1.15 实质加奖</p>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  单日成长 ≥12 分/h（满 30m）且娱乐 ≥14 分/h（满 15m），人生总分额外 +15% 折算进可用余额
+                </p>
+              </div>
+            </div>
+            <div className="mt-2.5 space-y-2">
+              {[todaySynergyBonus, yesterdaySynergyBonus].map(target => {
+                const claimed = claimedEventKeys.has(target.eventKey);
+                const ready = target.bonusMinutes > 0;
+                return (
+                  <div key={target.eventKey} className="flex items-center justify-between gap-2 rounded-md border border-line/70 bg-canvas/40 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-200">{target.label}（{target.dateKey}）</p>
+                      <p className="mt-0.5 tabular-nums text-[11px] text-slate-500">
+                        成长 {target.summary.growthDps} / 娱乐 {target.summary.joyDps} 分/h
+                        {ready ? ` · +${target.bonusPoints} 人生分 → +${target.bonusMinutes} 分钟` : " · 尚未达成双翼共振"}
+                      </p>
+                    </div>
+                    {claimed ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-400/15 px-2.5 py-1 text-xs font-semibold text-amber-300">
+                        <CheckCircle2 size={13} />已入账
+                      </span>
+                    ) : ready ? (
+                      <button
+                        type="button"
+                        disabled={!gameSchemaReady || busyKey !== null}
+                        onClick={() => void onClaimSynergy(target)}
+                        className="h-8 shrink-0 rounded-md bg-amber-400 px-3 text-xs font-bold text-ink transition hover:brightness-105 disabled:opacity-50"
+                      >
+                        {busyKey === target.eventKey ? "领取中..." : `领 +${target.bonusMinutes}m`}
+                      </button>
+                    ) : (
+                      <span className="shrink-0 text-[11px] text-slate-500">未达成</span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -868,6 +991,25 @@ export function GameHall({
                 </span>
               )}
             </p>
+            {yesterdaySynergyBonus.bonusMinutes > 0 && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5">
+                <span className="text-[11px] font-semibold text-amber-200">
+                  昨日双翼共振加奖：+{yesterdaySynergyBonus.bonusPoints} 人生分（+{yesterdaySynergyBonus.bonusMinutes} 分钟）
+                </span>
+                {yesterdaySynergyClaimed ? (
+                  <span className="shrink-0 text-[11px] font-semibold text-amber-300">已领取</span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!gameSchemaReady || busyKey !== null}
+                    onClick={() => void onClaimSynergy(yesterdaySynergyBonus)}
+                    className="h-7 shrink-0 rounded bg-amber-400 px-2.5 text-[11px] font-bold text-ink"
+                  >
+                    {busyKey === yesterdaySynergyBonus.eventKey ? "领取中..." : `领 +${yesterdaySynergyBonus.bonusMinutes}m`}
+                  </button>
+                )}
+              </div>
+            )}
             <p>
               MVP 技能：
               <span className="font-semibold text-aqua">

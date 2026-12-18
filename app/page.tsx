@@ -3,7 +3,7 @@
 import { parseISO } from "date-fns";
 import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
-import { GameHall, type GameHallTab } from "@/components/game-hall";
+import { GameHall, type GameHallTab, type SynergyClaimTarget } from "@/components/game-hall";
 import { checklistRestoreRows, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
 import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Swords, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -14,7 +14,24 @@ import { supabase } from "@/lib/supabase";
 import { ActiveBossTarget, ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GameInventory, GameItemKey, GameLedgerEvent, GameWish, GoalReward, GoalRewardType, IdleAutoTrigger, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, MAX_TIME_INTEREST_ANNUAL_RATE, summarizeGoalRoundPoints } from "@/lib/calculations";
 import { BOSS_REWARD_MINUTES, buildDailyQuests, buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type DailyQuest, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
-import { buildActivityDpsRankings, calculateLifeDpsSummary, calculatePersonalRecords, calculatePlayPowerComparison, calculateQualityCritChance, spendJoyPoints } from "@/lib/life-dps";
+import {
+  buildActivityDpsRankings,
+  buildDailyLifeDpsMap,
+  buildPastMonthlySeasons,
+  calculateDpsRankProgress,
+  calculateLifeDpsSummary,
+  calculateMonthlySeasonSummary,
+  calculatePersonalRecords,
+  calculatePlayPowerComparison,
+  calculateQualityCritChance,
+  calculateSynergyBonus,
+  detectNewPersonalRecords,
+  spendJoyPoints,
+  SYNERGY_MIN_GROWTH_DPS,
+  SYNERGY_MIN_JOY_DPS,
+  synergyEventKey,
+  type BrokenPersonalRecord,
+} from "@/lib/life-dps";
 import { DEFAULT_IDLE_AUTO_PLAY_SECONDS, evaluateIdleSupervision, formatCountdownSeconds, formatIdleThresholdLabel, MAX_IDLE_AUTO_PLAY_SECONDS, MIN_IDLE_AUTO_PLAY_SECONDS, normalizeIdleThresholdSeconds, resolveIdleSince } from "@/lib/idle-supervision";
 import { isTimerRolloverDue } from "@/lib/timer-rollover";
 import { backupRecordCount, createPleasureBackup, parsePleasureBackup, type PleasureBackup } from "@/lib/backup";
@@ -318,6 +335,13 @@ type SettlementReveal = {
   rangeMinimum: number;
   rangeMaximum: number;
   revealed: boolean;
+  brokenRecords?: BrokenPersonalRecord[];
+};
+
+type NewRecordCelebration = {
+  title: string;
+  subtitle: string;
+  records: BrokenPersonalRecord[];
 };
 
 type MetricExplanation = {
@@ -371,11 +395,13 @@ function HistoricalDatePicker({
   value,
   min,
   max,
+  goldenDates,
   onChange,
 }: {
   value: string;
   min: string;
   max: string;
+  goldenDates?: Set<string>;
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -431,6 +457,11 @@ function HistoricalDatePicker({
       >
         <CalendarDays size={17} className="shrink-0 text-aqua" />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold tabular-nums">{value ? formatBusinessDate(parseBusinessDateKey(value), "date-slash") : "选择日期"}</span>
+        {value && goldenDates?.has(value) && (
+          <span className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300" title="黄金平衡日 ×1.15">
+            ✦ 金日
+          </span>
+        )}
         <ChevronDown size={16} className={`shrink-0 text-slate-500 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
 
@@ -452,21 +483,46 @@ function HistoricalDatePicker({
               const disabled = dateValue < min || dateValue > max;
               const selected = dateValue === value;
               const outsideMonth = formatBusinessDate(day, "month-key") !== formatBusinessDate(visibleMonth, "month-key");
+              const isGolden = !disabled && Boolean(goldenDates?.has(dateValue));
               return (
                 <button
                   type="button"
                   key={dateValue}
-                  aria-label={formatBusinessDate(day, "full-date-label")}
+                  aria-label={`${formatBusinessDate(day, "full-date-label")}${isGolden ? "（黄金平衡日）" : ""}`}
                   aria-pressed={selected}
                   disabled={disabled}
                   onClick={() => { onChange(dateValue); setOpen(false); }}
-                  className={`flex aspect-square min-h-8 items-center justify-center rounded-md text-xs tabular-nums transition ${selected ? "bg-aqua font-bold text-ink" : outsideMonth ? "text-slate-600 hover:bg-elevated hover:text-slate-300" : "text-slate-300 hover:bg-elevated hover:text-aqua"} disabled:cursor-not-allowed disabled:opacity-20`}
+                  className={`relative flex aspect-square min-h-8 items-center justify-center rounded-md text-xs tabular-nums transition ${
+                    selected
+                      ? isGolden
+                        ? "bg-amber-400 font-bold text-ink ring-1 ring-amber-300"
+                        : "bg-aqua font-bold text-ink"
+                      : isGolden
+                        ? "border border-amber-400/50 bg-amber-400/15 font-semibold text-amber-200 hover:bg-amber-400/25"
+                        : outsideMonth
+                          ? "text-slate-600 hover:bg-elevated hover:text-slate-300"
+                          : "text-slate-300 hover:bg-elevated hover:text-aqua"
+                  } disabled:cursor-not-allowed disabled:opacity-20`}
                 >
                   {businessDateParts(day).day}
+                  {isGolden && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute right-0.5 top-0 text-[9px] leading-none ${selected ? "text-ink" : "text-amber-300"}`}
+                    >
+                      ✦
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
+          {goldenDates && goldenDates.size > 0 && (
+            <p className="mt-2 flex items-center justify-between border-t border-line/70 pt-2 text-[10px] text-amber-300/90">
+              <span>✦ 金标 = 黄金平衡日（×1.15）</span>
+              <span className="tabular-nums text-slate-400">累计 {goldenDates.size} 天</span>
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -552,6 +608,8 @@ export default function Home() {
   const [goalSchemaReady, setGoalSchemaReady] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settlementReveal, setSettlementReveal] = useState<SettlementReveal | null>(null);
+  const [newRecordCelebration, setNewRecordCelebration] = useState<NewRecordCelebration | null>(null);
+  const [pendingRecordCelebration, setPendingRecordCelebration] = useState<NewRecordCelebration | null>(null);
   const [metricExplanation, setMetricExplanation] = useState<MetricExplanation | null>(null);
   const [activeSection, setActiveSection] = useState<NavigationSection>("timer");
   const [backupPreview, setBackupPreview] = useState<PleasureBackup | null>(null);
@@ -1288,21 +1346,74 @@ export default function Home() {
       : todaySpends;
     return calculateLifeDpsSummary(liveRecs, liveSpends);
   }, [activeTimer, entertainmentScore, entertainmentTimerPreview.actualMinutes, entertainmentTimerPreview.chargedMinutes, focusScore, liveElapsedSeconds, records, spends, timerNow, timerPreview.points, userId]);
+  const todayCompletedLifeDps = useMemo(() => {
+    const todayRecords = records.filter(r => r.record_kind !== "neutral" && isSameBusinessDay(r.created_at, timerNow));
+    const todaySpends = spends.filter(s => isSameBusinessDay(s.created_at, timerNow));
+    return calculateLifeDpsSummary(todayRecords, todaySpends);
+  }, [records, spends, timerNow]);
+  const yesterdayDateKey = useMemo(
+    () => formatBusinessDate(addBusinessDays(startOfBusinessDay(timerNow), -1), "date-key"),
+    [timerNow],
+  );
   const yesterdayLifeDps = useMemo(() => {
-    const yesterdayDate = addBusinessDays(startOfBusinessDay(timerNow), -1);
-    const yKey = formatBusinessDate(yesterdayDate, "date-key");
     return calculateLifeDpsSummary(
-      records.filter(r => r.record_kind !== "neutral" && formatBusinessDate(r.created_at, "date-key") === yKey),
-      spends.filter(s => formatBusinessDate(s.created_at, "date-key") === yKey),
+      records.filter(r => r.record_kind !== "neutral" && formatBusinessDate(r.created_at, "date-key") === yesterdayDateKey),
+      spends.filter(s => formatBusinessDate(s.created_at, "date-key") === yesterdayDateKey),
     );
-  }, [records, spends, timerNow]);
-  const seasonLifeDps = useMemo(() => {
-    const cutoff = addBusinessDays(startOfBusinessDay(timerNow), -29).getTime();
-    return calculateLifeDpsSummary(
-      records.filter(r => r.record_kind !== "neutral" && Date.parse(r.created_at) >= cutoff),
-      spends.filter(s => Date.parse(s.created_at) >= cutoff),
-    );
-  }, [records, spends, timerNow]);
+  }, [records, spends, yesterdayDateKey]);
+  const monthlySeason = useMemo(
+    () => calculateMonthlySeasonSummary(records, spends, timerNow),
+    [records, spends, timerNow],
+  );
+  const pastMonthlySeasons = useMemo(
+    () => buildPastMonthlySeasons(records, spends, timerNow, 6),
+    [records, spends, timerNow],
+  );
+  const dailyLifeDpsMap = useMemo(
+    () => buildDailyLifeDpsMap(records, spends),
+    [records, spends],
+  );
+  const goldenBalanceDates = useMemo(() => {
+    const set = new Set<string>();
+    for (const [dateKey, summary] of dailyLifeDpsMap.entries()) {
+      if (summary.synergyActive) set.add(dateKey);
+    }
+    return set;
+  }, [dailyLifeDpsMap]);
+  const rewardRateMid = useMemo(
+    () => Math.max(1, (rewardRateMin + rewardRateMax) / 2),
+    [rewardRateMax, rewardRateMin],
+  );
+  const todayRankProgress = useMemo(
+    () => calculateDpsRankProgress(todayLifeDps.lifeDps),
+    [todayLifeDps.lifeDps],
+  );
+  const energyPoolPoints = useMemo(
+    () => Number((totals.balance / rewardRateMid).toFixed(1)),
+    [rewardRateMid, totals.balance],
+  );
+  const todaySynergyBonus = useMemo<SynergyClaimTarget>(() => {
+    const bonus = calculateSynergyBonus(todayCompletedLifeDps, rewardRateMid);
+    return {
+      dateKey: todayDateKey,
+      label: "今日黄金平衡日",
+      summary: todayCompletedLifeDps,
+      bonusPoints: bonus.bonusPoints,
+      bonusMinutes: bonus.bonusMinutes,
+      eventKey: synergyEventKey(todayDateKey),
+    };
+  }, [rewardRateMid, todayCompletedLifeDps, todayDateKey]);
+  const yesterdaySynergyBonus = useMemo<SynergyClaimTarget>(() => {
+    const bonus = calculateSynergyBonus(yesterdayLifeDps, rewardRateMid);
+    return {
+      dateKey: yesterdayDateKey,
+      label: "昨日黄金平衡日",
+      summary: yesterdayLifeDps,
+      bonusPoints: bonus.bonusPoints,
+      bonusMinutes: bonus.bonusMinutes,
+      eventKey: synergyEventKey(yesterdayDateKey),
+    };
+  }, [rewardRateMid, yesterdayDateKey, yesterdayLifeDps]);
   const playPower = useMemo(
     () => calculatePlayPowerComparison(totals.balance, entertainmentAdjustmentPercent),
     [entertainmentAdjustmentPercent, totals.balance],
@@ -1339,8 +1450,19 @@ export default function Home() {
   const pendingGameRewardsCount = useMemo(() => {
     const questCount = dailyQuests.filter(q => q.completed && !claimedGameEventKeys.has(q.eventKey)).length;
     const zeroIdleReady = yesterdayReport.zeroIdleEligible && !claimedGameEventKeys.has(yesterdayReport.zeroIdleEventKey);
-    return questCount + (zeroIdleReady ? 1 : 0);
-  }, [claimedGameEventKeys, dailyQuests, yesterdayReport.zeroIdleEligible, yesterdayReport.zeroIdleEventKey]);
+    const todaySynergyReady = todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey);
+    const yesterdaySynergyReady = yesterdaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(yesterdaySynergyBonus.eventKey);
+    return questCount + (zeroIdleReady ? 1 : 0) + (todaySynergyReady ? 1 : 0) + (yesterdaySynergyReady ? 1 : 0);
+  }, [
+    claimedGameEventKeys,
+    dailyQuests,
+    todaySynergyBonus.bonusMinutes,
+    todaySynergyBonus.eventKey,
+    yesterdayReport.zeroIdleEligible,
+    yesterdayReport.zeroIdleEventKey,
+    yesterdaySynergyBonus.bonusMinutes,
+    yesterdaySynergyBonus.eventKey,
+  ]);
 
   useEffect(() => {
     if (!initialSyncDone || !yesterdayReport.hasAnyActivity) return;
@@ -1733,7 +1855,11 @@ export default function Home() {
       : { spend: existing.data as EntertainmentSpend, error: null };
   }
 
-  function presentSettlement(activity: ActivityRecord, claimedRewards: GoalReward[]) {
+  function presentSettlement(
+    activity: ActivityRecord,
+    claimedRewards: GoalReward[],
+    brokenRecords: BrokenPersonalRecord[] = [],
+  ) {
     if (revealTimeoutRef.current !== null) window.clearTimeout(revealTimeoutRef.current);
     const rarity = classifyRewardRarity(
       Number(activity.entertainment_minutes_per_point || 0),
@@ -1747,12 +1873,31 @@ export default function Home() {
       rangeMinimum: rewardRateMin,
       rangeMaximum: rewardRateMax,
       revealed: false,
+      brokenRecords,
     });
+    if (brokenRecords.length > 0) {
+      setPendingRecordCelebration({
+        title: `${activity.category} · 打破个人纪录！`,
+        subtitle: `本次成长以 ${Number(activity.focus_score).toFixed(1)} 分效率刷新了你的生命密度上限`,
+        records: brokenRecords,
+      });
+    } else {
+      setPendingRecordCelebration(null);
+    }
     revealTimeoutRef.current = window.setTimeout(() => {
       setSettlementReveal(current => current ? { ...current, revealed: true } : null);
       playCue("activity", soundEnabled, rarity.code);
       revealTimeoutRef.current = null;
     }, 1200);
+  }
+
+  function closeSettlementReveal() {
+    setSettlementReveal(null);
+    if (pendingRecordCelebration) {
+      setNewRecordCelebration(pendingRecordCelebration);
+      setPendingRecordCelebration(null);
+      playCue("activity", soundEnabled, "UR");
+    }
   }
 
   function applyTimerResult(result: TimerSyncResult) {
@@ -1810,17 +1955,34 @@ export default function Home() {
       });
       if (error) throw error;
       const result = data as TimerSyncResult;
+      const nextRecordsForCheck = result.record
+        ? [result.record, ...records.filter(row => row.id !== result.record!.id)]
+        : records;
+      const nextSpendsForCheck = result.spend
+        ? [result.spend, ...spends.filter(row => row.id !== result.spend!.id)]
+        : spends;
+      const brokenRecords = detectNewPersonalRecords(
+        personalRecords,
+        calculatePersonalRecords(nextRecordsForCheck, nextSpendsForCheck),
+      );
       applyTimerResult(result);
       if (kind === "activity" && result.record) {
-        presentSettlement(result.record, result.goal_rewards || []);
+        presentSettlement(result.record, result.goal_rewards || [], brokenRecords);
       } else if (kind === "entertainment" && result.spend) {
         playCue("entertainment", soundEnabled);
         const earnedJoy = spendJoyPoints(result.spend);
         const actualHrs = Math.max(1e-6, Number(result.spend.actual_minutes || result.spend.minutes) / 60);
         const sessionDps = earnedJoy / actualHrs;
-        const isNewJoyRecord = Number(result.spend.actual_minutes || 0) >= 15 && sessionDps > personalRecords.bestJoySessionDps;
+        if (brokenRecords.length > 0) {
+          setNewRecordCelebration({
+            title: `${result.spend.category || "高质量游玩"} · 打破个人纪录！`,
+            subtitle: `本场游玩狂赚 +${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} 分/h）`,
+            records: brokenRecords,
+          });
+          playCue("activity", soundEnabled, "UR");
+        }
         showToast(
-          `${isNewJoyRecord ? "🏆 新纪录！" : ""}+${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} 分/h）· 抵消 ${formatMinutes(Number(result.spend.minutes))} 分钟`,
+          `${brokenRecords.length > 0 ? "🏆 新纪录！" : ""}+${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} 分/h）· 抵消 ${formatMinutes(Number(result.spend.minutes))} 分钟`,
         );
       } else if (result.record) {
         showToast(`${result.record.category} ${formatTimelineDuration(Number(result.record.duration_seconds))}，余额不变`);
@@ -1948,7 +2110,7 @@ export default function Home() {
   }
 
   async function claimGameLedgerReward(
-    eventType: "quest_reward" | "boss_reward" | "zero_idle_reward",
+    eventType: "quest_reward" | "boss_reward" | "zero_idle_reward" | "synergy_reward",
     eventKey: string,
     title: string,
     minutes: number,
@@ -1995,6 +2157,23 @@ export default function Home() {
       `全天掌控者（${report.yesterdayLabel}）`,
       ZERO_IDLE_REWARD_MINUTES,
       { date_key: report.yesterdayDateKey },
+    );
+  }
+
+  async function handleClaimSynergy(target: SynergyClaimTarget) {
+    if (target.bonusMinutes <= 0) return;
+    await claimGameLedgerReward(
+      "synergy_reward",
+      target.eventKey,
+      `${target.label} ×1.15（${target.dateKey}）`,
+      target.bonusMinutes,
+      {
+        date_key: target.dateKey,
+        bonus_points: target.bonusPoints,
+        growth_dps: target.summary.growthDps,
+        joy_dps: target.summary.joyDps,
+        life_dps: target.summary.lifeDps,
+      },
     );
   }
 
@@ -2317,10 +2496,24 @@ export default function Home() {
         const { error } = await supabase.from("entertainment_spends").insert({ ...item, user_id: userId });
         if (error) { showToast(`保存失败：${error.message}`, "error"); return; }
       }
-      setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
+      const nextSpends = [item, ...spends.filter(spend => spend.id !== item.id)];
+      const brokenRecords = detectNewPersonalRecords(
+        personalRecords,
+        calculatePersonalRecords(records, nextSpends),
+      );
+      setSpends(nextSpends);
       playCue("entertainment", soundEnabled);
       setSpendMinutes("");
-      showToast(`+${formatMinutes(joyPoints)} 娱乐分 · 抵消 ${formatMinutes(amount)} 分钟`);
+      if (brokenRecords.length > 0) {
+        const sessionDps = joyPoints / (actualMinutes / 60);
+        setNewRecordCelebration({
+          title: `${item.category || "高质量游玩"} · 打破个人纪录！`,
+          subtitle: `本次记录获得 +${formatMinutes(joyPoints)} 娱乐分（${sessionDps.toFixed(1)} 分/h）`,
+          records: brokenRecords,
+        });
+        playCue("activity", soundEnabled, "UR");
+      }
+      showToast(`${brokenRecords.length > 0 ? "🏆 新纪录！" : ""}+${formatMinutes(joyPoints)} 娱乐分 · 抵消 ${formatMinutes(amount)} 分钟`);
     } catch {
       showToast("网络连接失败，本次游玩尚未保存", "error");
     } finally {
@@ -2696,7 +2889,7 @@ export default function Home() {
   return (
     <>
       {settlementReveal && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={() => settlementReveal.revealed && setSettlementReveal(null)}>
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={() => settlementReveal.revealed && closeSettlementReveal()}>
           <div role="dialog" aria-modal="true" aria-labelledby="settlement-title" aria-live="polite" className={`reward-reveal-shell relative max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-lg border bg-panel p-5 shadow-deep ${settlementReveal.revealed ? revealedRarity.border : "border-aqua/30"}`} onClick={event => event.stopPropagation()}>
             {!settlementReveal.revealed ? (
               <div className="flex min-h-[360px] flex-col items-center justify-center text-center">
@@ -2709,7 +2902,7 @@ export default function Home() {
               </div>
             ) : (
               <div className="reward-result-enter">
-                <button aria-label="关闭奖励结果" title="关闭" onClick={() => setSettlementReveal(null)} className="absolute right-3 top-3 z-10 flex h-10 w-10 items-center justify-center rounded-lg bg-elevated/80 text-slate-400 transition hover:bg-line hover:text-slate-100"><X size={18} /></button>
+                <button aria-label="关闭奖励结果" title="关闭" onClick={closeSettlementReveal} className="absolute right-3 top-3 z-10 flex h-10 w-10 items-center justify-center rounded-lg bg-elevated/80 text-slate-400 transition hover:bg-line hover:text-slate-100"><X size={18} /></button>
                 <div className={`reward-result-hero ${revealedRarity.glow} relative overflow-hidden rounded-lg border ${revealedRarity.border} bg-canvas px-5 py-7 text-center`}>
                   <Sparkles className={`absolute left-4 top-4 ${revealedRarity.tone}`} size={19} />
                   <Sparkles className={`absolute bottom-5 right-4 ${revealedRarity.tone}`} size={15} />
@@ -2775,9 +2968,70 @@ export default function Home() {
                   </div>
                 )}
 
-                <button onClick={() => setSettlementReveal(null)} className="primary-button mt-5"><CheckCircle2 size={19} />收下奖励</button>
+                {(settlementReveal.brokenRecords?.length ?? 0) > 0 && (
+                  <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-amber-400/45 bg-amber-400/15 px-3 py-2.5 text-xs font-semibold text-amber-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Trophy size={15} className="text-amber-300" />
+                      同时打破 {settlementReveal.brokenRecords!.length} 项个人纪录！
+                    </span>
+                    <span className="rounded bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">NEW RECORD</span>
+                  </div>
+                )}
+
+                <button onClick={closeSettlementReveal} className="primary-button mt-5">
+                  <CheckCircle2 size={19} />
+                  {(settlementReveal.brokenRecords?.length ?? 0) > 0 ? "收下奖励并查看新纪录" : "收下奖励"}
+                </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {newRecordCelebration && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={() => setNewRecordCelebration(null)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="new-record-title" className="reward-result-enter relative w-full max-w-sm overflow-hidden rounded-xl border border-amber-400/55 bg-panel p-5 shadow-deep" onClick={e => e.stopPropagation()}>
+            <button aria-label="关闭新纪录庆典" title="关闭" onClick={() => setNewRecordCelebration(null)} className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-lg bg-elevated/80 text-slate-400 transition hover:bg-line hover:text-slate-100">
+              <X size={17} />
+            </button>
+            <div className="relative rounded-lg border border-amber-400/40 bg-amber-400/[0.08] px-4 py-5 text-center">
+              <Sparkles className="absolute left-4 top-4 text-amber-300" size={18} />
+              <Sparkles className="absolute bottom-4 right-4 text-amber-300" size={15} />
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/50 bg-amber-400/20 text-amber-300">
+                <Trophy size={30} />
+              </div>
+              <span className="mt-3 inline-block rounded-full border border-amber-400/50 bg-amber-400/20 px-3 py-0.5 font-mono text-[11px] font-bold tracking-wider text-amber-200">
+                NEW RECORD
+              </span>
+              <h3 id="new-record-title" className="mt-2 text-lg font-bold text-slate-100">
+                {newRecordCelebration.title}
+              </h3>
+              <p className="mt-1 text-xs text-slate-400">{newRecordCelebration.subtitle}</p>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              {newRecordCelebration.records.map(rec => (
+                <div key={rec.key} className="flex items-center justify-between gap-3 rounded-lg border border-amber-400/30 bg-elevated/65 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-200">{rec.label}</p>
+                    <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
+                      {rec.isFirstRecord
+                        ? "首次创立个人纪录"
+                        : `原纪录 ${rec.previousValue} ${rec.unit} → +${rec.delta} ${rec.unit}`}
+                    </p>
+                  </div>
+                  <p className="shrink-0 text-base font-bold tabular-nums text-amber-300">
+                    {rec.newValue} <span className="text-[11px] font-semibold">{rec.unit}</span>
+                  </p>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setNewRecordCelebration(null)}
+              className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-amber-400 text-sm font-bold text-ink transition hover:brightness-105"
+            >
+              <Sparkles size={17} />收入荣誉殿堂
+            </button>
           </div>
         </div>
       )}
@@ -2810,7 +3064,7 @@ export default function Home() {
               <p>成长 {yesterdayReport.growthMinutes} 分 · 游玩 {yesterdayReport.playMinutes} 分 · 复利 +{yesterdayReport.interestMinutes} 分</p>
               <p>MVP 技能：<span className="font-semibold text-aqua">{yesterdayReport.mvpSkill || "暂无"}</span> · 自动游玩：<span className={yesterdayReport.idleTriggerCount === 0 ? "text-emerald-400" : "text-coral"}>{yesterdayReport.idleTriggerCount} 次</span></p>
             </div>
-            <div className="mt-4 flex gap-2">
+            <div className="mt-4 flex flex-wrap gap-2">
               {yesterdayReport.zeroIdleEligible && !claimedGameEventKeys.has(yesterdayReport.zeroIdleEventKey) && gameSchemaReady && (
                 <button
                   type="button"
@@ -2819,6 +3073,16 @@ export default function Home() {
                   className="h-11 flex-1 rounded-lg bg-emerald-400 px-3 text-xs font-bold text-ink"
                 >
                   领 +{ZERO_IDLE_REWARD_MINUTES}m 掌控奖
+                </button>
+              )}
+              {yesterdaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(yesterdaySynergyBonus.eventKey) && gameSchemaReady && (
+                <button
+                  type="button"
+                  disabled={gameBusyKey !== null}
+                  onClick={() => { void handleClaimSynergy(yesterdaySynergyBonus); setYesterdayReportModalOpen(false); }}
+                  className="h-11 flex-1 rounded-lg bg-amber-400 px-3 text-xs font-bold text-ink"
+                >
+                  领 +{yesterdaySynergyBonus.bonusMinutes}m 黄金平衡奖
                 </button>
               )}
               <button
@@ -3176,10 +3440,10 @@ export default function Home() {
       )}
 
       <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1180px] flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-24 sm:px-6 lg:grid lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)] lg:gap-5 lg:pt-28">
-        {/* Compact RPG & Life DPS Status Bar */}
-        <section aria-label="玩家状态概览" className="space-y-2.5 rounded-xl border border-line/80 bg-panel/90 px-4 py-3 shadow-soft lg:col-span-2">
+        {/* Life DPS Dual-Wing Command Deck (3 Core Dials) */}
+        <section aria-label="生命密度双翼仪" className="space-y-3 rounded-xl border border-line/85 bg-panel/95 p-4 shadow-deep lg:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
               <div className="flex items-center gap-2">
                 <span className="rounded-md border border-aqua/30 bg-aqua/15 px-2 py-0.5 text-xs font-bold tabular-nums text-aqua">
                   Lv.{characterProgress.level}
@@ -3221,26 +3485,133 @@ export default function Home() {
               </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2 text-xs">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
-                <Gauge size={13} className="text-aqua" />今日密度
-                <strong className={`tabular-nums ${todayLifeDps.rank.tone}`}>{todayLifeDps.lifeDps} 分/h</strong>
-                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>{todayLifeDps.rank.shortLabel}</span>
-              </span>
-              <span className="tabular-nums text-slate-400">
-                成长 <strong className="text-aqua">{todayLifeDps.growthDps}</strong> / 娱乐 <strong className="text-coral">{todayLifeDps.joyDps}</strong> 分/h
-              </span>
-              {todayLifeDps.synergyActive && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                  <Sparkles size={11} />黄金平衡 ×1.15
+
+          <div className="grid grid-cols-1 gap-3 border-t border-line/60 pt-3 md:grid-cols-3">
+            {/* Dial 1: Today Life DPS & Rank */}
+            <div className={`flex flex-col justify-between rounded-lg border bg-elevated/55 p-3.5 ${todayLifeDps.rank.border}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+                    <Gauge size={13} className="text-aqua" />今日 Life DPS
+                  </p>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
+                      {todayLifeDps.lifeDps}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-400">分/h</span>
+                  </div>
+                </div>
+                <span className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
+                  {todayLifeDps.rank.label}
                 </span>
+              </div>
+              <div className="mt-3">
+                <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500">
+                  <span>今日总分 {todayLifeDps.totalLifePoints}（+{todayLifeDps.growthPoints} / +{todayLifeDps.joyPoints}）</span>
+                  <span>{todayRankProgress.nextTarget ? `下一段位 ${todayRankProgress.nextTarget}` : "已登顶"}</span>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-canvas/80">
+                  <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(todayRankProgress.progressRatio * 100)}%` }} />
+                </div>
+              </div>
+            </div>
+
+            {/* Dial 2: Dual-Wing Balance Bar */}
+            <div className={`flex flex-col justify-between rounded-lg border p-3.5 ${todayLifeDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.06]" : "border-line bg-elevated/55"}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-slate-400">双翼平衡仪 · 黄金共振</p>
+                {todayLifeDps.synergyActive ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    <Sparkles size={10} />黄金平衡 ×1.15
+                  </span>
+                ) : (
+                  <span className="text-[10px] tabular-nums text-slate-500">门槛 12 / 14 分/h</span>
+                )}
+              </div>
+              <div className="mt-2.5 space-y-2">
+                <div>
+                  <div className="flex items-center justify-between text-xs tabular-nums">
+                    <span className="font-semibold text-aqua">成长翼</span>
+                    <span className="font-bold text-slate-100">{todayLifeDps.growthDps} <span className="text-[10px] font-normal text-slate-500">分/h（{todayLifeDps.growthHours}h）</span></span>
+                  </div>
+                  <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-canvas/80">
+                    <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 20) * 100)}%` }} />
+                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 20) * 100}%` }} />
+                  </div>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-xs tabular-nums">
+                    <span className="font-semibold text-coral">娱乐翼</span>
+                    <span className="font-bold text-slate-100">{todayLifeDps.joyDps} <span className="text-[10px] font-normal text-slate-500">分/h（{todayLifeDps.playHours}h）</span></span>
+                  </div>
+                  <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-canvas/80">
+                    <div className="h-full rounded-full bg-coral transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 20) * 100)}%` }} />
+                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 20) * 100}%` }} />
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                {todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey) && gameSchemaReady ? (
+                  <button
+                    type="button"
+                    disabled={gameBusyKey !== null}
+                    onClick={() => void handleClaimSynergy(todaySynergyBonus)}
+                    className="flex h-7 w-full items-center justify-center gap-1 rounded-md bg-amber-400 px-2 text-xs font-bold text-ink transition hover:brightness-105 disabled:opacity-50"
+                  >
+                    <Sparkles size={12} />
+                    {gameBusyKey === todaySynergyBonus.eventKey ? "入账中..." : `领取今日黄金平衡奖 +${todaySynergyBonus.bonusMinutes} 分钟`}
+                  </button>
+                ) : claimedGameEventKeys.has(todaySynergyBonus.eventKey) ? (
+                  <span className="font-semibold text-amber-300">✓ 今日黄金平衡 ×1.15 奖励已入账</span>
+                ) : (
+                  <span className="truncate text-slate-500">
+                    {todayLifeDps.synergyActive
+                      ? "结算当前计时后即可领取 ×1.15 实质加奖"
+                      : "成长 ≥12（满30m）且娱乐 ≥14（满15m）点亮金日"}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Dial 3: Growth-Play Offset Energy Pool */}
+            <div className={`flex flex-col justify-between rounded-lg border p-3.5 ${totals.balance < 0 ? "border-coral/50 bg-coral/[0.08]" : "border-line bg-elevated/55"}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+                    <Wallet size={13} className={totals.balance < 0 ? "text-coral" : "text-emerald-400"} />成长-娱乐抵消能量池
+                  </p>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className={`text-3xl font-bold tabular-nums leading-none ${totals.balance < 0 ? "text-coral" : "text-slate-100"}`}>
+                      {energyPoolPoints}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-400">成长分</span>
+                  </div>
+                </div>
+                <span className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-line bg-canvas/50 text-slate-300"}`}>
+                  {totals.balance < 0 ? "红债透支" : `≈ ${formatMinutes(totals.balance)}m`}
+                </span>
+              </div>
+              {totals.balance < 0 ? (
+                <p className="mt-2.5 text-[11px] font-semibold text-coral">
+                  已透支 {formatMinutes(Math.abs(totals.balance))} 分钟，需专注成长还清赤字！
+                </p>
+              ) : (
+                <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center text-[11px] tabular-nums">
+                  <div className="rounded bg-canvas/55 px-1.5 py-1">
+                    <p className="text-[10px] text-slate-500">极致 10分</p>
+                    <p className="font-bold text-emerald-400">{playPower.highJoyHours}h</p>
+                  </div>
+                  <div className="rounded bg-canvas/55 px-1.5 py-1">
+                    <p className="text-[10px] text-slate-500">常规 5分</p>
+                    <p className="font-semibold text-slate-200">{playPower.normalJoyHours}h</p>
+                  </div>
+                  <div className="rounded bg-canvas/55 px-1.5 py-1">
+                    <p className="text-[10px] text-slate-500">刷手机 2分</p>
+                    <p className="font-bold text-coral">{playPower.junkJoyHours}h</p>
+                  </div>
+                </div>
               )}
             </div>
-            <p className="tabular-nums text-[11px] text-slate-400">
-              当前额度可畅享 <strong className="text-emerald-400">{playPower.highJoyHours}h</strong> 极致娱乐（10分）或{" "}
-              <strong className="text-coral">{playPower.junkJoyHours}h</strong> 低能刷手机（2分）
-            </p>
           </div>
         </section>
 
@@ -3623,7 +3994,10 @@ export default function Home() {
             checklistItems={checklistItemsSnapshot}
             yesterdayReport={yesterdayReport}
             yesterdayLifeDps={yesterdayLifeDps}
-            seasonLifeDps={seasonLifeDps}
+            monthlySeason={monthlySeason}
+            pastMonthlySeasons={pastMonthlySeasons}
+            todaySynergyBonus={todaySynergyBonus}
+            yesterdaySynergyBonus={yesterdaySynergyBonus}
             personalRecords={personalRecords}
             growthLeaderboard={dpsRankings.growthLeaderboard}
             joyLeaderboard={dpsRankings.joyLeaderboard}
@@ -3637,6 +4011,7 @@ export default function Home() {
             onDeleteWish={handleDeleteWish}
             onClaimQuest={handleClaimQuest}
             onClaimZeroIdle={handleClaimZeroIdle}
+            onClaimSynergy={handleClaimSynergy}
             onScrollToChecklist={() => scrollToSection("checklist-section")}
           />
 
@@ -3728,6 +4103,7 @@ export default function Home() {
                       value={selectedHistoricalDate}
                       min={historicalDateMin}
                       max={historicalDateMax}
+                      goldenDates={goldenBalanceDates}
                       onChange={chooseHistoricalDate}
                     />
                     <button
@@ -3741,6 +4117,23 @@ export default function Home() {
                       <ChevronRight size={19} />
                     </button>
                   </div>
+                  {(() => {
+                    const dayDps = dailyLifeDpsMap.get(selectedHistoricalDate);
+                    if (!dayDps || dayDps.totalActiveHours <= 0) return null;
+                    return (
+                      <div className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${dayDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.08]" : "border-line/70 bg-elevated/40"}`}>
+                        <span className="tabular-nums text-slate-300">
+                          当日密度 <strong className={dayDps.rank.tone}>{dayDps.lifeDps} 分/h（{dayDps.rank.shortLabel}）</strong>
+                          {" · "}成长 <span className="text-aqua">{dayDps.growthDps}</span> / 娱乐 <span className="text-coral">{dayDps.joyDps}</span>
+                        </span>
+                        {dayDps.synergyActive && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                            <Sparkles size={11} />✦ 黄金平衡日 ×1.15
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="pt-4">
                     <DailyTimelineView
                       date={selectedHistoricalDay}

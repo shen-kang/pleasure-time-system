@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildActivityDpsRankings,
+  buildPastMonthlySeasons,
+  calculateDpsRankProgress,
+  calculateGoldenBalanceDays,
   calculateLifeDpsSummary,
+  calculateMonthlySeasonSummary,
   calculatePersonalRecords,
   calculatePlayPowerComparison,
   calculateQualityCritChance,
+  calculateSynergyBonus,
   classifyDpsRank,
+  detectNewPersonalRecords,
   spendJoyPoints,
+  synergyEventKey,
 } from "./life-dps";
 import type { ActivityRecord, EntertainmentSpend, UserCategory } from "./types";
 
@@ -124,4 +131,93 @@ test("personal records enforce minimum duration thresholds and compute daily bes
   assert.equal(records.bestDayLifeDps, 18);
   assert.equal(records.bestDayLifeDpsDate, "2026-12-17");
   assert.equal(classifyDpsRank(records.bestDayLifeDps).code, "KING");
+});
+
+test("monthly season resets on calendar month boundary and archives past months", () => {
+  const now = new Date("2026-12-19T01:30:00+08:00");
+  const recs = [
+    makeActivity({ id: "nov1", decimal_hours: 2, points: 24, focus_score: 6, created_at: "2026-11-28T10:00:00+08:00" }),
+    makeActivity({ id: "dec1", decimal_hours: 2, points: 36, focus_score: 9, created_at: "2026-12-05T10:00:00+08:00" }),
+  ];
+  const spds = [
+    makeSpend({ id: "novs", actual_minutes: 60, enjoyment_score: 8, created_at: "2026-11-28T20:00:00+08:00" }),
+    makeSpend({ id: "decs", actual_minutes: 60, enjoyment_score: 9, created_at: "2026-12-05T20:00:00+08:00" }),
+  ];
+
+  const current = calculateMonthlySeasonSummary(recs, spds, now);
+  assert.equal(current.monthKey, "2026-12");
+  assert.equal(current.seasonCode, "S2026.12");
+  assert.equal(current.daysElapsed, 19);
+  assert.equal(current.totalDaysInMonth, 31);
+  assert.equal(current.daysRemaining, 12);
+  assert.equal(current.activeDays, 1);
+  assert.equal(current.goldenBalanceDays, 1);
+  assert.equal(current.summary.lifeDps, 18);
+  assert.equal(current.summary.rank.code, "KING");
+  assert.equal(current.rankProgress.progressRatio, 1);
+
+  const past = buildPastMonthlySeasons(recs, spds, now);
+  assert.equal(past.length, 1);
+  assert.equal(past[0].monthKey, "2026-11");
+  assert.equal(past[0].goldenBalanceDays, 1);
+  assert.equal(past[0].summary.growthDps, 12);
+  assert.equal(past[0].summary.joyDps, 16);
+});
+
+test("golden balance days and synergy bonus compute real reward minutes and calendar markers", () => {
+  const recs = [
+    makeActivity({ id: "g1", decimal_hours: 2, points: 32, focus_score: 8, created_at: "2026-12-18T10:00:00+08:00" }),
+    makeActivity({ id: "g2", decimal_hours: 1, points: 8, focus_score: 4, created_at: "2026-12-17T10:00:00+08:00" }),
+  ];
+  const spds = [
+    makeSpend({ id: "p1", actual_minutes: 60, enjoyment_score: 8, created_at: "2026-12-18T21:00:00+08:00" }),
+    makeSpend({ id: "p2", actual_minutes: 60, enjoyment_score: 8, created_at: "2026-12-17T21:00:00+08:00" }),
+  ];
+
+  const golden = calculateGoldenBalanceDays(recs, spds);
+  assert.equal(golden.has("2026-12-18"), true);
+  assert.equal(golden.has("2026-12-17"), false);
+  assert.equal(synergyEventKey("2026-12-18"), "synergy-2026-12-18");
+
+  const day18Summary = calculateLifeDpsSummary([recs[0]], [spds[0]]);
+  const bonus = calculateSynergyBonus(day18Summary, 4);
+  // 48 * 0.15 = 7.2 points -> 7.2 * 4 = 28.8 -> 29 minutes
+  assert.equal(bonus.bonusPoints, 7.2);
+  assert.equal(bonus.bonusMinutes, 29);
+
+  const day17Summary = calculateLifeDpsSummary([recs[1]], [spds[1]]);
+  assert.equal(calculateSynergyBonus(day17Summary, 4).bonusMinutes, 0);
+});
+
+test("detectNewPersonalRecords catches growth, joy, daily DPS, and daily points records", () => {
+  const prev = {
+    bestGrowthSessionDps: 16,
+    bestJoySessionDps: 15,
+    bestDayLifeDps: 14,
+    bestDayLifeDpsDate: "2026-12-10",
+    bestDayLifePoints: 100,
+    bestDayLifePointsDate: "2026-12-10",
+  };
+  const next = {
+    bestGrowthSessionDps: 18.5,
+    bestJoySessionDps: 15,
+    bestDayLifeDps: 16.2,
+    bestDayLifeDpsDate: "2026-12-19",
+    bestDayLifePoints: 120,
+    bestDayLifePointsDate: "2026-12-19",
+  };
+
+  const broken = detectNewPersonalRecords(prev, next);
+  assert.deepEqual(
+    broken.map(b => b.key),
+    ["bestGrowthSessionDps", "bestDayLifeDps", "bestDayLifePoints"],
+  );
+  assert.equal(broken[0].delta, 2.5);
+  assert.equal(broken[0].isFirstRecord, false);
+
+  const progress = calculateDpsRankProgress(13.5);
+  assert.equal(progress.currentFloor, 12);
+  assert.equal(progress.nextTarget, 15);
+  assert.equal(progress.progressRatio, 0.5);
+  assert.equal(progress.remainingDps, 1.5);
 });

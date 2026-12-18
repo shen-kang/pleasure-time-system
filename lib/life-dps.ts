@@ -1,5 +1,11 @@
 import { calculateEntertainmentCharge } from "@/lib/calculations";
-import { formatBusinessDate } from "@/lib/timezone";
+import {
+  addBusinessMonths,
+  businessDateParts,
+  differenceInBusinessCalendarDays,
+  formatBusinessDate,
+  startOfBusinessMonth,
+} from "@/lib/timezone";
 import type { ActivityRecord, EntertainmentSpend, UserCategory } from "@/lib/types";
 
 export const DPS_POINT_MULTIPLIER = 2;
@@ -8,6 +14,8 @@ export const SYNERGY_MIN_PLAY_HOURS = 0.25;
 export const SYNERGY_MIN_GROWTH_DPS = 12;
 export const SYNERGY_MIN_JOY_DPS = 14;
 export const SYNERGY_MULTIPLIER = 1.15;
+export const SYNERGY_MIN_REWARD_MINUTES = 5;
+export const SYNERGY_MAX_REWARD_MINUTES = 240;
 
 export function spendActualMinutes(spend: Pick<EntertainmentSpend, "minutes" | "actual_minutes" | "duration_seconds">): number {
   if (spend.actual_minutes !== null && spend.actual_minutes !== undefined) {
@@ -323,4 +331,267 @@ export function calculatePersonalRecords(
     bestDayLifePoints: Number(bestDayLifePoints.toFixed(1)),
     bestDayLifePointsDate,
   };
+}
+
+export type DpsRankProgress = {
+  currentFloor: number;
+  nextTarget: number | null;
+  progressRatio: number;
+  remainingDps: number;
+};
+
+export function calculateDpsRankProgress(dps: number): DpsRankProgress {
+  const safe = Math.max(0, Number.isFinite(dps) ? dps : 0);
+  const rank = classifyDpsRank(safe);
+  const floors: Record<DpsRankTier["code"], number> = {
+    LOW: 0,
+    BRONZE: 8,
+    SILVER: 10,
+    GOLD: 12,
+    DIAMOND: 15,
+    KING: 18,
+  };
+  const currentFloor = floors[rank.code];
+  if (rank.nextMinDps === null) {
+    return {
+      currentFloor,
+      nextTarget: null,
+      progressRatio: 1,
+      remainingDps: 0,
+    };
+  }
+  const span = Math.max(1, rank.nextMinDps - currentFloor);
+  const ratio = Math.min(1, Math.max(0, (safe - currentFloor) / span));
+  return {
+    currentFloor,
+    nextTarget: rank.nextMinDps,
+    progressRatio: Number(ratio.toFixed(4)),
+    remainingDps: Number(Math.max(0, rank.nextMinDps - safe).toFixed(1)),
+  };
+}
+
+export function buildDailyLifeDpsMap(
+  records: ActivityRecord[],
+  spends: EntertainmentSpend[],
+): Map<string, LifeDpsSummary> {
+  const recByDay = new Map<string, ActivityRecord[]>();
+  const spendByDay = new Map<string, EntertainmentSpend[]>();
+  const allDays = new Set<string>();
+
+  for (const r of records) {
+    if (r.record_kind === "neutral") continue;
+    const key = formatBusinessDate(r.created_at, "date-key");
+    allDays.add(key);
+    const list = recByDay.get(key) || [];
+    list.push(r);
+    recByDay.set(key, list);
+  }
+  for (const s of spends) {
+    const key = formatBusinessDate(s.created_at, "date-key");
+    allDays.add(key);
+    const list = spendByDay.get(key) || [];
+    list.push(s);
+    spendByDay.set(key, list);
+  }
+
+  const result = new Map<string, LifeDpsSummary>();
+  for (const dayKey of allDays) {
+    result.set(dayKey, calculateLifeDpsSummary(recByDay.get(dayKey) || [], spendByDay.get(dayKey) || []));
+  }
+  return result;
+}
+
+export function calculateGoldenBalanceDays(
+  records: ActivityRecord[],
+  spends: EntertainmentSpend[],
+): Set<string> {
+  const dailyMap = buildDailyLifeDpsMap(records, spends);
+  const golden = new Set<string>();
+  for (const [dayKey, summary] of dailyMap.entries()) {
+    if (summary.synergyActive) golden.add(dayKey);
+  }
+  return golden;
+}
+
+export function synergyEventKey(dateKey: string): string {
+  return `synergy-${dateKey}`;
+}
+
+export function calculateSynergyBonus(
+  summary: LifeDpsSummary,
+  rewardRateMid: number,
+): { bonusPoints: number; bonusMinutes: number } {
+  if (!summary.synergyActive || summary.totalLifePoints <= 0) {
+    return { bonusPoints: 0, bonusMinutes: 0 };
+  }
+  const safeRate = Math.max(1, Number.isFinite(rewardRateMid) ? rewardRateMid : 4);
+  const bonusPoints = Number((summary.totalLifePoints * (SYNERGY_MULTIPLIER - 1)).toFixed(1));
+  const rawMinutes = bonusPoints * safeRate;
+  const clamped = Math.min(
+    SYNERGY_MAX_REWARD_MINUTES,
+    Math.max(SYNERGY_MIN_REWARD_MINUTES, Math.round(rawMinutes)),
+  );
+  return { bonusPoints, bonusMinutes: clamped };
+}
+
+export type MonthlySeasonSummary = {
+  monthKey: string;
+  seasonCode: string;
+  monthLabel: string;
+  daysElapsed: number;
+  daysRemaining: number;
+  totalDaysInMonth: number;
+  activeDays: number;
+  goldenBalanceDays: number;
+  summary: LifeDpsSummary;
+  rankProgress: DpsRankProgress;
+};
+
+export function calculateMonthlySeasonSummary(
+  records: ActivityRecord[],
+  spends: EntertainmentSpend[],
+  now: Date | number | string = new Date(),
+): MonthlySeasonSummary {
+  const monthKey = formatBusinessDate(now, "month-key");
+  const { year, month, day } = businessDateParts(now);
+  const monthStart = startOfBusinessMonth(now);
+  const nextMonthStart = addBusinessMonths(monthStart, 1);
+  const totalDaysInMonth = Math.max(28, differenceInBusinessCalendarDays(nextMonthStart, monthStart));
+  const daysElapsed = Math.min(totalDaysInMonth, Math.max(1, day));
+  const daysRemaining = Math.max(0, totalDaysInMonth - daysElapsed);
+
+  const monthRecords = records.filter(
+    r => r.record_kind !== "neutral" && formatBusinessDate(r.created_at, "month-key") === monthKey,
+  );
+  const monthSpends = spends.filter(
+    s => formatBusinessDate(s.created_at, "month-key") === monthKey,
+  );
+  const summary = calculateLifeDpsSummary(monthRecords, monthSpends);
+  const dailyMap = buildDailyLifeDpsMap(monthRecords, monthSpends);
+  let goldenBalanceDays = 0;
+  for (const daySummary of dailyMap.values()) {
+    if (daySummary.synergyActive) goldenBalanceDays += 1;
+  }
+
+  return {
+    monthKey,
+    seasonCode: `S${year}.${String(month).padStart(2, "0")}`,
+    monthLabel: `${year}年${month}月赛季`,
+    daysElapsed,
+    daysRemaining,
+    totalDaysInMonth,
+    activeDays: dailyMap.size,
+    goldenBalanceDays,
+    summary,
+    rankProgress: calculateDpsRankProgress(summary.lifeDps),
+  };
+}
+
+export type PastMonthlySeason = {
+  monthKey: string;
+  seasonCode: string;
+  monthLabel: string;
+  activeDays: number;
+  goldenBalanceDays: number;
+  summary: LifeDpsSummary;
+};
+
+export function buildPastMonthlySeasons(
+  records: ActivityRecord[],
+  spends: EntertainmentSpend[],
+  now: Date | number | string = new Date(),
+  limit = 6,
+): PastMonthlySeason[] {
+  const currentMonthKey = formatBusinessDate(now, "month-key");
+  const recByMonth = new Map<string, ActivityRecord[]>();
+  const spendByMonth = new Map<string, EntertainmentSpend[]>();
+  const months = new Set<string>();
+
+  for (const r of records) {
+    if (r.record_kind === "neutral") continue;
+    const mk = formatBusinessDate(r.created_at, "month-key");
+    if (mk >= currentMonthKey) continue;
+    months.add(mk);
+    const list = recByMonth.get(mk) || [];
+    list.push(r);
+    recByMonth.set(mk, list);
+  }
+  for (const s of spends) {
+    const mk = formatBusinessDate(s.created_at, "month-key");
+    if (mk >= currentMonthKey) continue;
+    months.add(mk);
+    const list = spendByMonth.get(mk) || [];
+    list.push(s);
+    spendByMonth.set(mk, list);
+  }
+
+  return Array.from(months)
+    .sort((a, b) => (a < b ? 1 : -1))
+    .slice(0, limit)
+    .map(monthKey => {
+      const [yStr, mStr] = monthKey.split("-");
+      const mRecs = recByMonth.get(monthKey) || [];
+      const mSpends = spendByMonth.get(monthKey) || [];
+      const summary = calculateLifeDpsSummary(mRecs, mSpends);
+      const dailyMap = buildDailyLifeDpsMap(mRecs, mSpends);
+      let goldenBalanceDays = 0;
+      for (const ds of dailyMap.values()) {
+        if (ds.synergyActive) goldenBalanceDays += 1;
+      }
+      return {
+        monthKey,
+        seasonCode: `S${yStr}.${mStr}`,
+        monthLabel: `${yStr}年${Number(mStr)}月`,
+        activeDays: dailyMap.size,
+        goldenBalanceDays,
+        summary,
+      };
+    });
+}
+
+export type BrokenPersonalRecord = {
+  key: "bestGrowthSessionDps" | "bestJoySessionDps" | "bestDayLifeDps" | "bestDayLifePoints";
+  label: string;
+  unit: string;
+  previousValue: number;
+  newValue: number;
+  delta: number;
+  isFirstRecord: boolean;
+};
+
+export function detectNewPersonalRecords(
+  previous: PersonalRecords,
+  next: PersonalRecords,
+): BrokenPersonalRecord[] {
+  const broken: BrokenPersonalRecord[] = [];
+
+  const check = (
+    key: BrokenPersonalRecord["key"],
+    label: string,
+    unit: string,
+    prevVal: number,
+    nextVal: number,
+    firstMinThreshold: number,
+  ) => {
+    const safePrev = Number.isFinite(prevVal) ? prevVal : 0;
+    const safeNext = Number.isFinite(nextVal) ? nextVal : 0;
+    if (safeNext <= safePrev) return;
+    if (safePrev === 0 && safeNext < firstMinThreshold) return;
+    broken.push({
+      key,
+      label,
+      unit,
+      previousValue: Number(safePrev.toFixed(1)),
+      newValue: Number(safeNext.toFixed(1)),
+      delta: Number((safeNext - safePrev).toFixed(1)),
+      isFirstRecord: safePrev === 0,
+    });
+  };
+
+  check("bestGrowthSessionDps", "单次最高成长密度", "分/h", previous.bestGrowthSessionDps, next.bestGrowthSessionDps, 12);
+  check("bestJoySessionDps", "单次最高娱乐密度", "分/h", previous.bestJoySessionDps, next.bestJoySessionDps, 12);
+  check("bestDayLifeDps", "单日最高生命密度", "分/h", previous.bestDayLifeDps, next.bestDayLifeDps, 12);
+  check("bestDayLifePoints", "单日最高人生总分", "分", previous.bestDayLifePoints, next.bestDayLifePoints, 60);
+
+  return broken;
 }
