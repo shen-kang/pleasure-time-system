@@ -16,7 +16,7 @@
    archived_at?: string | null;
  };
 
- export type CategoryKind = "growth" | "neutral";
+ export type CategoryKind = "growth" | "neutral" | "entertainment";
  
 export type ActivityRecord = {
    id: string;
@@ -42,9 +42,11 @@ export type EntertainmentSpend = {
    id: string;
    user_id?: string;
    profile_id: string;
+   category?: string | null;
    minutes: number;
    actual_minutes?: number | null;
    enjoyment_score?: number | null;
+   joy_points?: number | null;
    adjustment_percent?: number | null;
    duration_seconds?: number | null;
    created_at: string;

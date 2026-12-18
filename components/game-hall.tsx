@@ -8,6 +8,7 @@ import {
   Dices,
   Flame,
   Gamepad2,
+  Gauge,
   Gift,
   Plus,
   Shield,
@@ -32,10 +33,11 @@ import {
   type SkillNode,
   type YesterdayReport,
 } from "@/lib/gamification";
+import type { ActivityDpsRankingRow, LifeDpsSummary, PersonalRecords } from "@/lib/life-dps";
 import type { ChecklistItem } from "@/lib/checklist";
 import type { ActiveBossTarget, GameInventory, GameItemKey, GameLedgerEvent, GameWish } from "@/lib/types";
 
-export type GameHallTab = "rpg" | "quests" | "shop" | "report";
+export type GameHallTab = "dps" | "rpg" | "quests" | "shop" | "report";
 
 type Props = {
   activeTab: GameHallTab;
@@ -52,6 +54,11 @@ type Props = {
   gameLedgerEvents: GameLedgerEvent[];
   checklistItems: ChecklistItem[];
   yesterdayReport: YesterdayReport;
+  yesterdayLifeDps: LifeDpsSummary;
+  seasonLifeDps: LifeDpsSummary;
+  personalRecords: PersonalRecords;
+  growthLeaderboard: ActivityDpsRankingRow[];
+  joyLeaderboard: ActivityDpsRankingRow[];
   idleTriggersToday: number;
   activeBoss: ActiveBossTarget | null;
   busyKey: string | null;
@@ -84,6 +91,11 @@ export function GameHall({
   gameLedgerEvents,
   checklistItems,
   yesterdayReport,
+  yesterdayLifeDps,
+  seasonLifeDps,
+  personalRecords,
+  growthLeaderboard,
+  joyLeaderboard,
   idleTriggersToday,
   activeBoss,
   busyKey,
@@ -184,12 +196,13 @@ export function GameHall({
       )}
 
       {/* Sub-tabs */}
-      <div className="mt-4 grid grid-cols-4 gap-1 rounded-lg bg-elevated p-1" role="tablist" aria-label="游戏大厅板块">
+      <div className="mt-4 grid grid-cols-5 gap-1 rounded-lg bg-elevated p-1" role="tablist" aria-label="游戏大厅板块">
         {([
-          { key: "rpg" as const, label: "角色技能", icon: Crown },
-          { key: "quests" as const, label: "每日悬赏", icon: Swords, badge: pendingRewardsCount },
-          { key: "shop" as const, label: "时间黑市", icon: Store },
-          { key: "report" as const, label: "昨日战报", icon: Trophy },
+          { key: "dps" as const, label: "密度榜", icon: Gauge },
+          { key: "rpg" as const, label: "角色", icon: Crown },
+          { key: "quests" as const, label: "悬赏", icon: Swords, badge: pendingRewardsCount },
+          { key: "shop" as const, label: "黑市", icon: Store },
+          { key: "report" as const, label: "战报", icon: Trophy },
         ]).map(tab => {
           const Icon = tab.icon;
           const active = activeTab === tab.key;
@@ -200,11 +213,11 @@ export function GameHall({
               role="tab"
               aria-selected={active}
               onClick={() => onTabChange(tab.key)}
-              className={`relative flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-semibold transition ${
+              className={`relative flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-semibold transition ${
                 active ? "bg-panel text-aqua shadow-soft" : "text-slate-500 hover:text-slate-200"
               }`}
             >
-              <Icon size={15} className="shrink-0" />
+              <Icon size={14} className="shrink-0" />
               <span className="truncate">{tab.label}</span>
               {Boolean(tab.badge) && (
                 <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-coral px-1 text-[10px] font-bold text-white">
@@ -215,6 +228,114 @@ export function GameHall({
           );
         })}
       </div>
+
+      {/* Tab 0: Life DPS & Happiness Formula Leaderboards */}
+      {activeTab === "dps" && (
+        <div className="mt-4 space-y-4">
+          <div className={`rounded-lg border p-4 ${seasonLifeDps.rank.border} bg-elevated/55`}>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs text-slate-400">近 30 日赛季段位 · 单位时间生命密度</p>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className={`text-xl font-bold ${seasonLifeDps.rank.tone}`}>{seasonLifeDps.rank.label}</span>
+                  <span className="text-sm font-semibold tabular-nums text-slate-100">{seasonLifeDps.lifeDps} 分/h</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  成长密度 <span className="text-aqua">{seasonLifeDps.growthDps} 分/h</span> · 娱乐密度{" "}
+                  <span className="text-coral">{seasonLifeDps.joyDps} 分/h</span>
+                </p>
+              </div>
+              <div className="text-right text-xs tabular-nums text-slate-400">
+                <p>{seasonLifeDps.rank.nextMinDps ? `冲刺下一段位` : "已达最高段位"}</p>
+                <p className="mt-0.5 font-semibold text-aqua">
+                  {seasonLifeDps.rank.nextMinDps ? `需 ${seasonLifeDps.rank.nextMinDps} 分/h` : "18+ 分/h"}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-lg border border-line bg-elevated/45 p-3">
+              <p className="text-[11px] text-slate-500">最高单日密度</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-amber-300">{personalRecords.bestDayLifeDps} 分/h</p>
+              {personalRecords.bestDayLifeDpsDate && (
+                <p className="mt-0.5 text-[10px] text-slate-500">{personalRecords.bestDayLifeDpsDate}</p>
+              )}
+            </div>
+            <div className="rounded-lg border border-line bg-elevated/45 p-3">
+              <p className="text-[11px] text-slate-500">最高单日总分</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-aqua">{personalRecords.bestDayLifePoints}</p>
+              {personalRecords.bestDayLifePointsDate && (
+                <p className="mt-0.5 text-[10px] text-slate-500">{personalRecords.bestDayLifePointsDate}</p>
+              )}
+            </div>
+            <div className="rounded-lg border border-line bg-elevated/45 p-3">
+              <p className="text-[11px] text-slate-500">单次最高成长</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-sky-400">{personalRecords.bestGrowthSessionDps} 分/h</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">≥20 分钟场次</p>
+            </div>
+            <div className="rounded-lg border border-line bg-elevated/45 p-3">
+              <p className="text-[11px] text-slate-500">单次最高娱乐</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-coral">{personalRecords.bestJoySessionDps} 分/h</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">≥15 分钟场次</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-lg border border-line bg-elevated/40 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between">
+                <p className="text-sm font-semibold text-coral">顶级快乐配方榜</p>
+                <span className="text-[11px] text-slate-500">按娱乐分/h</span>
+              </div>
+              {joyLeaderboard.length === 0 ? (
+                <p className="py-5 text-center text-xs text-slate-500">开始记录分类游玩后生成快乐排行</p>
+              ) : (
+                <ul className="space-y-2">
+                  {joyLeaderboard.slice(0, 6).map((row, idx) => (
+                    <li key={row.name} className="flex items-center justify-between gap-2 rounded-md border border-line/60 bg-canvas/35 px-2.5 py-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="w-4 shrink-0 text-[11px] font-bold text-slate-500">{idx + 1}</span>
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: row.color }} />
+                        <span className="truncate font-semibold text-slate-100">{row.name}</span>
+                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${row.avgDps < 8 ? "bg-coral/15 text-coral" : row.avgDps >= 15 ? "bg-amber-400/15 text-amber-300" : "bg-elevated text-slate-300"}`}>
+                          {row.verdict}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-semibold tabular-nums text-coral">{row.avgDps} 分/h</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-line bg-elevated/40 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between">
+                <p className="text-sm font-semibold text-aqua">高能成长效率榜</p>
+                <span className="text-[11px] text-slate-500">按成长分/h</span>
+              </div>
+              {growthLeaderboard.length === 0 ? (
+                <p className="py-5 text-center text-xs text-slate-500">完成一次成长计时后生成效率排行</p>
+              ) : (
+                <ul className="space-y-2">
+                  {growthLeaderboard.slice(0, 6).map((row, idx) => (
+                    <li key={row.name} className="flex items-center justify-between gap-2 rounded-md border border-line/60 bg-canvas/35 px-2.5 py-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="w-4 shrink-0 text-[11px] font-bold text-slate-500">{idx + 1}</span>
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: row.color }} />
+                        <span className="truncate font-semibold text-slate-100">{row.name}</span>
+                        <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                          {row.verdict}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-semibold tabular-nums text-aqua">{row.avgDps} 分/h</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tab 1: Character & Skill Tree */}
       {activeTab === "rpg" && (
@@ -735,6 +856,18 @@ export function GameHall({
           </div>
 
           <div className="rounded-lg border border-line bg-elevated/40 p-3.5 text-xs leading-6 text-slate-300">
+            <p>
+              昨日综合密度：
+              <span className={`font-semibold ${yesterdayLifeDps.rank.tone}`}>
+                {yesterdayLifeDps.lifeDps} 分/h（{yesterdayLifeDps.rank.label}）
+              </span>
+              {" · "}娱乐积分 <span className="font-semibold text-coral">+{yesterdayLifeDps.joyPoints}</span>
+              {yesterdayLifeDps.synergyActive && (
+                <span className="ml-1.5 rounded bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                  黄金平衡日 ×1.15
+                </span>
+              )}
+            </p>
             <p>
               MVP 技能：
               <span className="font-semibold text-aqua">

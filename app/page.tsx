@@ -14,6 +14,7 @@ import { supabase } from "@/lib/supabase";
 import { ActiveBossTarget, ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GameInventory, GameItemKey, GameLedgerEvent, GameWish, GoalReward, GoalRewardType, IdleAutoTrigger, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, MAX_TIME_INTEREST_ANNUAL_RATE, summarizeGoalRoundPoints } from "@/lib/calculations";
 import { BOSS_REWARD_MINUTES, buildDailyQuests, buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type DailyQuest, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
+import { buildActivityDpsRankings, calculateLifeDpsSummary, calculatePersonalRecords, calculatePlayPowerComparison, calculateQualityCritChance, spendJoyPoints } from "@/lib/life-dps";
 import { DEFAULT_IDLE_AUTO_PLAY_SECONDS, evaluateIdleSupervision, formatCountdownSeconds, formatIdleThresholdLabel, MAX_IDLE_AUTO_PLAY_SECONDS, MIN_IDLE_AUTO_PLAY_SECONDS, normalizeIdleThresholdSeconds, resolveIdleSince } from "@/lib/idle-supervision";
 import { isTimerRolloverDue } from "@/lib/timer-rollover";
 import { backupRecordCount, createPleasureBackup, parsePleasureBackup, type PleasureBackup } from "@/lib/backup";
@@ -32,6 +33,12 @@ const DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT = 30;
 const DEFAULT_NEUTRAL_CATEGORIES = [
   { name: "睡眠", color: "#6366F1" },
   { name: "饮食", color: "#F59E0B" },
+] as const;
+const DEFAULT_ENTERTAINMENT_CATEGORIES = [
+  { name: "游戏", color: "#FF7664" },
+  { name: "影视", color: "#EC4899" },
+  { name: "运动社交", color: "#10B981" },
+  { name: "刷手机", color: "#64748B" },
 ] as const;
 const DAILY_POINT_TICK_STEP = 20;
 const HOUR_TICK_STEP = 4;
@@ -297,6 +304,7 @@ type HistoryItem = {
   amount?: number;
   actual_minutes?: number | null;
   enjoyment_score?: number | null;
+  joy_points?: number | null;
   adjustment_percent?: number | null;
   duration_seconds?: number | null;
   reward_type?: GoalRewardType;
@@ -509,6 +517,9 @@ export default function Home() {
   const [newCatColor, setNewCatColor] = useState<string>(colorPalette[0]);
   const [newNeutralName, setNewNeutralName] = useState("");
   const [newNeutralColor, setNewNeutralColor] = useState<string>(colorPalette[10]);
+  const [newPlayName, setNewPlayName] = useState("");
+  const [newPlayColor, setNewPlayColor] = useState<string>(colorPalette[1]);
+  const [selectedSpendCategory, setSelectedSpendCategory] = useState("");
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
   const [catMsg, setCatMsg] = useState("");
@@ -557,7 +568,7 @@ export default function Home() {
   const [gameWishes, setGameWishes] = useState<GameWish[]>([]);
   const [idleAutoTriggers, setIdleAutoTriggers] = useState<IdleAutoTrigger[]>([]);
   const [gameSchemaReady, setGameSchemaReady] = useState(true);
-  const [gameHallTab, setGameHallTab] = useState<GameHallTab>("rpg");
+  const [gameHallTab, setGameHallTab] = useState<GameHallTab>("dps");
   const [gameBusyKey, setGameBusyKey] = useState<string | null>(null);
   const [checklistItemsSnapshot, setChecklistItemsSnapshot] = useState<ChecklistItem[]>([]);
   const [activeBoss, setActiveBoss] = useState<ActiveBossTarget | null>(null);
@@ -574,8 +585,15 @@ export default function Home() {
   const lastAutoStartAttemptRef = useRef(0);
   const autoStartInFlightRef = useRef(false);
   const previousActiveTimerRef = useRef<ActiveTimer | null>(null);
-  const growthCategories = useMemo(() => categories.filter(category => category.kind !== "neutral"), [categories]);
+  const growthCategories = useMemo(
+    () => categories.filter(category => category.kind !== "neutral" && category.kind !== "entertainment"),
+    [categories],
+  );
   const neutralCategories = useMemo(() => categories.filter(category => category.kind === "neutral"), [categories]);
+  const entertainmentCategories = useMemo(
+    () => categories.filter(category => category.kind === "entertainment"),
+    [categories],
+  );
 
   // ---------- toast ----------
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -676,6 +694,11 @@ export default function Home() {
     else if (!neutralCategories.some(category => category.name === selectedNeutralCat)) setSelectedNeutralCat(neutralCategories[0].name);
   }, [neutralCategories, selectedNeutralCat]);
 
+  useEffect(() => {
+    if (entertainmentCategories.length === 0) setSelectedSpendCategory("");
+    else if (!entertainmentCategories.some(category => category.name === selectedSpendCategory)) setSelectedSpendCategory(entertainmentCategories[0].name);
+  }, [entertainmentCategories, selectedSpendCategory]);
+
   const claimGoalRewards = useCallback(async () => {
     if (!supabase || !userId || !timeInterestSchemaReady || goalClaimInFlight.current) return [] as GoalReward[];
     goalClaimInFlight.current = true;
@@ -774,15 +797,19 @@ export default function Home() {
           setCategories(loadedCategories);
         } else {
           setNeutralSchemaReady(true);
-          if (loadedCategories.some(category => category.kind === "neutral")) {
-            setCategories(loadedCategories);
-          } else {
-            const { data: seeded, error: seedError } = await recClient.from("categories").insert(
-              DEFAULT_NEUTRAL_CATEGORIES.map(category => ({ ...category, user_id: uid, kind: "neutral" })),
-            ).select("*");
-            if (seedError) setCategories(loadedCategories);
-            else setCategories([...loadedCategories, ...((seeded || []) as UserCategory[])]);
+          let nextCategories: UserCategory[] = loadedCategories;
+          const seedRows: Array<{ name: string; color: string; user_id: string; kind: CategoryKind }> = [];
+          if (!nextCategories.some(category => category.kind === "neutral")) {
+            seedRows.push(...DEFAULT_NEUTRAL_CATEGORIES.map(category => ({ ...category, user_id: uid, kind: "neutral" as const })));
           }
+          if (!nextCategories.some(category => category.kind === "entertainment")) {
+            seedRows.push(...DEFAULT_ENTERTAINMENT_CATEGORIES.map(category => ({ ...category, user_id: uid, kind: "entertainment" as const })));
+          }
+          if (seedRows.length > 0) {
+            const { data: seeded, error: seedError } = await recClient.from("categories").insert(seedRows).select("*");
+            if (!seedError && seeded) nextCategories = [...nextCategories, ...(seeded as UserCategory[])];
+          }
+          setCategories(nextCategories);
         }
       }
       if (!goalError) {
@@ -1112,14 +1139,26 @@ export default function Home() {
     };
   }, [flowBoostedRange.effectiveMaximum, flowBoostedRange.effectiveMinimum, focusScore, gameInventory?.double_charge_armed, liveElapsedSeconds]);
 
-  const entertainmentTimerPreview = useMemo(
-    () => calculateEntertainmentCharge(liveElapsedSeconds / 60, entertainmentScore, entertainmentAdjustmentPercent),
-    [entertainmentAdjustmentPercent, entertainmentScore, liveElapsedSeconds],
-  );
-  const manualEntertainmentPreview = useMemo(
-    () => calculateEntertainmentCharge(Number(spendMinutes) || 0, entertainmentScore, entertainmentAdjustmentPercent),
-    [entertainmentAdjustmentPercent, entertainmentScore, spendMinutes],
-  );
+  const entertainmentTimerPreview = useMemo(() => {
+    const charge = calculateEntertainmentCharge(liveElapsedSeconds / 60, entertainmentScore, entertainmentAdjustmentPercent);
+    const joyPoints = (liveElapsedSeconds / 3600) * entertainmentScore * 2;
+    return {
+      ...charge,
+      joyPoints: Number(joyPoints.toFixed(1)),
+      dps: Number((entertainmentScore * 2).toFixed(1)),
+    };
+  }, [entertainmentAdjustmentPercent, entertainmentScore, liveElapsedSeconds]);
+  const manualEntertainmentPreview = useMemo(() => {
+    const actualMins = Number(spendMinutes) || 0;
+    const charge = calculateEntertainmentCharge(actualMins, entertainmentScore, entertainmentAdjustmentPercent);
+    const joyPoints = (actualMins / 60) * entertainmentScore * 2;
+    return {
+      ...charge,
+      joyPoints: Number(joyPoints.toFixed(1)),
+      dps: Number((entertainmentScore * 2).toFixed(1)),
+    };
+  }, [entertainmentAdjustmentPercent, entertainmentScore, spendMinutes]);
+  const liveQualityCritChance = calculateQualityCritChance(focusScore);
   const liveActivityPoints = activeTimer?.kind === "activity" ? timerPreview.points : 0;
   const displayTodayPoints = totals.todayPoints + liveActivityPoints;
 
@@ -1210,6 +1249,71 @@ export default function Home() {
   const dailyQuests = useMemo(
     () => buildDailyQuests(userId || "local", todayDateKey, records, idleTriggersToday),
     [idleTriggersToday, records, todayDateKey, userId],
+  );
+  const todayLifeDps = useMemo(() => {
+    const todayRecords = records.filter(r => r.record_kind !== "neutral" && isSameBusinessDay(r.created_at, timerNow));
+    const todaySpends = spends.filter(s => isSameBusinessDay(s.created_at, timerNow));
+    const liveRecs = activeTimer?.kind === "activity" && liveElapsedSeconds > 0
+      ? [
+          ...todayRecords,
+          {
+            id: "live-act",
+            profile_id: userId || "",
+            category: activeTimer.category || "成长",
+            hours: 0,
+            minutes: 0,
+            decimal_hours: liveElapsedSeconds / 3600,
+            focus_score: focusScore,
+            points: timerPreview.points,
+            earned_minutes: 0,
+            record_kind: "growth" as const,
+            created_at: activeTimer.started_at,
+          },
+        ]
+      : todayRecords;
+    const liveSpends = activeTimer?.kind === "entertainment" && liveElapsedSeconds > 0
+      ? [
+          ...todaySpends,
+          {
+            id: "live-play",
+            profile_id: userId || "",
+            category: activeTimer.category || null,
+            minutes: entertainmentTimerPreview.chargedMinutes,
+            actual_minutes: entertainmentTimerPreview.actualMinutes,
+            enjoyment_score: entertainmentScore,
+            joy_points: (liveElapsedSeconds / 3600) * entertainmentScore * 2,
+            created_at: activeTimer.started_at,
+          },
+        ]
+      : todaySpends;
+    return calculateLifeDpsSummary(liveRecs, liveSpends);
+  }, [activeTimer, entertainmentScore, entertainmentTimerPreview.actualMinutes, entertainmentTimerPreview.chargedMinutes, focusScore, liveElapsedSeconds, records, spends, timerNow, timerPreview.points, userId]);
+  const yesterdayLifeDps = useMemo(() => {
+    const yesterdayDate = addBusinessDays(startOfBusinessDay(timerNow), -1);
+    const yKey = formatBusinessDate(yesterdayDate, "date-key");
+    return calculateLifeDpsSummary(
+      records.filter(r => r.record_kind !== "neutral" && formatBusinessDate(r.created_at, "date-key") === yKey),
+      spends.filter(s => formatBusinessDate(s.created_at, "date-key") === yKey),
+    );
+  }, [records, spends, timerNow]);
+  const seasonLifeDps = useMemo(() => {
+    const cutoff = addBusinessDays(startOfBusinessDay(timerNow), -29).getTime();
+    return calculateLifeDpsSummary(
+      records.filter(r => r.record_kind !== "neutral" && Date.parse(r.created_at) >= cutoff),
+      spends.filter(s => Date.parse(s.created_at) >= cutoff),
+    );
+  }, [records, spends, timerNow]);
+  const playPower = useMemo(
+    () => calculatePlayPowerComparison(totals.balance, entertainmentAdjustmentPercent),
+    [entertainmentAdjustmentPercent, totals.balance],
+  );
+  const dpsRankings = useMemo(
+    () => buildActivityDpsRankings(records, spends, categories),
+    [categories, records, spends],
+  );
+  const personalRecords = useMemo(
+    () => calculatePersonalRecords(records, spends),
+    [records, spends],
   );
   const claimedGameEventKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -1365,7 +1469,10 @@ export default function Home() {
       const timestamp = parseISO(record.created_at).getTime();
       return timestamp >= start.getTime() && timestamp <= end.getTime();
     });
-    const categoryNames = Array.from(new Set([...categories.map(category => category.name), ...periodRecords.map(record => record.category)]));
+    const categoryNames = Array.from(new Set([
+      ...categories.filter(category => category.kind !== "entertainment").map(category => category.name),
+      ...periodRecords.map(record => record.category),
+    ]));
     return categoryNames.map(name => ({
       name,
       value: Number(periodRecords.filter(record => record.category === name).reduce((sum, record) => sum + record.decimal_hours, 0).toFixed(2)),
@@ -1385,8 +1492,9 @@ export default function Home() {
     }));
     const sps: HistoryItem[] = spends.map(s => ({
       id: s.id + "-spend", kind: "spend" as const, created_at: s.created_at,
+      category: s.category || undefined,
       amount: s.minutes, actual_minutes: actualSpendMinutes(s), duration_seconds: s.duration_seconds,
-      enjoyment_score: s.enjoyment_score, adjustment_percent: s.adjustment_percent,
+      enjoyment_score: s.enjoyment_score, joy_points: spendJoyPoints(s), adjustment_percent: s.adjustment_percent,
     }));
     const rewards: HistoryItem[] = goalRewards.map(reward => ({
       id: reward.id + "-reward", kind: "reward" as const, created_at: reward.awarded_at,
@@ -1403,10 +1511,10 @@ export default function Home() {
       const span = createTimelineSpan({
         id: item.id,
         kind: item.kind,
-        label: item.kind === "activity" ? item.category || "成长" : item.kind === "neutral" ? item.category || "中性" : "游玩",
+        label: item.kind === "activity" ? item.category || "成长" : item.kind === "neutral" ? item.category || "中性" : item.category || "游玩",
         color: item.kind === "activity" || item.kind === "neutral"
           ? categoryColors.get(item.category || "") || fallbackCategoryColor(item.category || "成长")
-          : "#FF7464",
+          : (item.category ? categoryColors.get(item.category) || (item.category === "闲置自动" ? "#FF7664" : fallbackCategoryColor(item.category)) : "#FF7464"),
         rating: item.kind === "activity" ? item.focus_score : item.kind === "spend" ? item.enjoyment_score : null,
         endedAt: item.created_at,
         durationSeconds: historyDurationSeconds(item),
@@ -1421,8 +1529,10 @@ export default function Home() {
     const liveSpan = createTimelineSpan({
       id: `active-${activeTimer.id}`,
       kind: activeTimer.kind === "neutral" ? "neutral" : activeTimer.kind === "activity" ? "activity" : "spend",
-      label: activeTimer.kind === "neutral" ? activeTimer.category || "中性" : activeTimer.kind === "activity" ? activeTimer.category || "成长" : "游玩",
-      color: activeTimer.kind === "neutral" || activeTimer.kind === "activity" ? categoryColor || fallbackCategoryColor(activeTimer.category || "成长") : "#FF7464",
+      label: activeTimer.kind === "neutral" ? activeTimer.category || "中性" : activeTimer.kind === "activity" ? activeTimer.category || "成长" : activeTimer.category || "游玩",
+      color: activeTimer.kind === "neutral" || activeTimer.kind === "activity"
+        ? categoryColor || fallbackCategoryColor(activeTimer.category || "成长")
+        : (activeTimer.category ? categoryColor || (activeTimer.category === "闲置自动" ? "#FF7664" : fallbackCategoryColor(activeTimer.category)) : "#FF7464"),
       rating: activeTimer.kind === "activity" ? focusScore : activeTimer.kind === "entertainment" ? entertainmentScore : null,
       endedAt: timerNow,
       durationSeconds: Math.max(1, elapsedSeconds(activeTimer.started_at, timerNow)),
@@ -1497,13 +1607,13 @@ export default function Home() {
     kind: TimerKind,
     category: string | null = null,
     withCue = true,
-    options?: { startedAt?: string; autoTriggered?: boolean },
+    options?: { startedAt?: string; autoTriggered?: boolean; overrideScore?: number },
   ) {
     if (timerAction || saving) return;
     const autoTriggered = Boolean(options?.autoTriggered);
     if (activeTimer) {
       if (!autoTriggered) {
-        showToast(activeTimer.kind === "entertainment" ? "游玩正在计时" : `${activeTimer.category}正在计时`, "error");
+        showToast(activeTimer.kind === "entertainment" ? `${activeTimer.category || "游玩"}正在计时` : `${activeTimer.category}正在计时`, "error");
       }
       return;
     }
@@ -1521,11 +1631,14 @@ export default function Home() {
 
     const nowIso = new Date().toISOString();
     const startedAtIso = options?.startedAt || nowIso;
+    const resolvedScore = options?.overrideScore !== undefined
+      ? options.overrideScore
+      : kind === "activity" ? focusScore : kind === "entertainment" ? entertainmentScore : 0;
     const item: ActiveTimer = {
       id: crypto.randomUUID(), user_id: userId, kind,
-      category: kind === "activity" || kind === "neutral" ? category : null,
+      category: kind === "activity" || kind === "neutral" ? category : (category?.trim() || null),
       started_at: startedAtIso, is_running: true, created_at: nowIso,
-      score: kind === "activity" ? focusScore : kind === "entertainment" ? entertainmentScore : 0,
+      score: resolvedScore,
     };
     item.session_id = item.id;
     if (withCue) playCue(kind, soundEnabled);
@@ -1550,6 +1663,9 @@ export default function Home() {
       }
       const inserted = data as ActiveTimer;
       setActiveTimer(inserted);
+      if (inserted.kind === "entertainment" && inserted.score != null) {
+        setEntertainmentScore(Number(inserted.score));
+      }
       setTimerNow(Date.now());
       if (autoTriggered && kind === "entertainment") {
         const sessionKey = inserted.session_id || inserted.id;
@@ -1575,11 +1691,11 @@ export default function Home() {
             triggered_at: startedAtIso,
           });
         }
-        showToast(`超过 ${formatIdleThresholdLabel(idleThresholdSeconds)} 未计时，已自动启动游玩计时`, "error");
+        showToast(`超过 ${formatIdleThresholdLabel(idleThresholdSeconds)} 未计时，已自动启动「闲置自动」(2分垃圾税惩罚)`, "error");
       } else {
         setAutoStartedPlaySessionId(null);
         if (typeof window !== "undefined") window.localStorage.removeItem(autoSessionKey);
-        showToast(kind === "entertainment" ? "游玩已开始" : `${category}开始计时`);
+        showToast(kind === "entertainment" ? `${inserted.category || "游玩"}已开始` : `${category}开始计时`);
       }
       return true;
     } catch {
@@ -1699,7 +1815,13 @@ export default function Home() {
         presentSettlement(result.record, result.goal_rewards || []);
       } else if (kind === "entertainment" && result.spend) {
         playCue("entertainment", soundEnabled);
-        showToast(`实际 ${formatMinutes(Number(result.spend.actual_minutes))} 分钟，扣除 ${formatMinutes(Number(result.spend.minutes))} 分钟`);
+        const earnedJoy = spendJoyPoints(result.spend);
+        const actualHrs = Math.max(1e-6, Number(result.spend.actual_minutes || result.spend.minutes) / 60);
+        const sessionDps = earnedJoy / actualHrs;
+        const isNewJoyRecord = Number(result.spend.actual_minutes || 0) >= 15 && sessionDps > personalRecords.bestJoySessionDps;
+        showToast(
+          `${isNewJoyRecord ? "🏆 新纪录！" : ""}+${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} 分/h）· 抵消 ${formatMinutes(Number(result.spend.minutes))} 分钟`,
+        );
       } else if (result.record) {
         showToast(`${result.record.category} ${formatTimelineDuration(Number(result.record.duration_seconds))}，余额不变`);
       }
@@ -1992,7 +2114,11 @@ export default function Home() {
     lastAutoStartAttemptRef.current = now;
     autoStartInFlightRef.current = true;
     const autoStartAtIso = new Date(idleSupervision.autoStartAtMs).toISOString();
-    void startTimer("entertainment", null, true, { startedAt: autoStartAtIso, autoTriggered: true }).finally(() => {
+    void startTimer("entertainment", "闲置自动", true, {
+      startedAt: autoStartAtIso,
+      autoTriggered: true,
+      overrideScore: 2,
+    }).finally(() => {
       autoStartInFlightRef.current = false;
     });
   }, [idleSupervision.autoStartAtMs, idleSupervision.status, initialSyncDone, saving, timerAction, timerSchemaReady, userId]);
@@ -2176,10 +2302,13 @@ export default function Home() {
     const actualMinutes = clampNumber(rawActualMinutes, 1, 1440);
     const charge = calculateEntertainmentCharge(actualMinutes, entertainmentScore, entertainmentAdjustmentPercent);
     const amount = Number(charge.chargedMinutes.toFixed(4));
+    const joyPoints = Number(((actualMinutes / 60) * entertainmentScore * 2).toFixed(4));
     if (amount > totals.balance) { showToast(`折算后需扣 ${formatMinutes(amount)} 分钟，当前只有 ${formatMinutes(totals.balance)} 分钟可用`, "error"); return; }
     const item: EntertainmentSpend = {
       id: crypto.randomUUID(), user_id: userId || undefined, profile_id: userId || "",
+      category: selectedSpendCategory || null,
       minutes: amount, actual_minutes: actualMinutes, enjoyment_score: entertainmentScore,
+      joy_points: joyPoints,
       adjustment_percent: Number(charge.adjustmentPercent.toFixed(2)), created_at: new Date().toISOString(),
     };
     setSaving("spend");
@@ -2191,7 +2320,7 @@ export default function Home() {
       setSpends(current => [item, ...current.filter(spend => spend.id !== item.id)]);
       playCue("entertainment", soundEnabled);
       setSpendMinutes("");
-      showToast(`实际 ${formatMinutes(actualMinutes)} 分钟，扣除 ${formatMinutes(amount)} 分钟`);
+      showToast(`+${formatMinutes(joyPoints)} 娱乐分 · 抵消 ${formatMinutes(amount)} 分钟`);
     } catch {
       showToast("网络连接失败，本次游玩尚未保存", "error");
     } finally {
@@ -2442,11 +2571,11 @@ export default function Home() {
   }
 
   async function handleAddCategory(kind: CategoryKind) {
-    const nameInput = kind === "neutral" ? newNeutralName : newCatName;
-    const color = kind === "neutral" ? newNeutralColor : newCatColor;
+    const nameInput = kind === "neutral" ? newNeutralName : kind === "entertainment" ? newPlayName : newCatName;
+    const color = kind === "neutral" ? newNeutralColor : kind === "entertainment" ? newPlayColor : newCatColor;
     if (!nameInput.trim() || !supabase || !userId) return;
     setCatMsg("");
-    if (kind === "neutral" && !neutralSchemaReady) { setCatMsg("请先执行中性时间数据库升级"); return; }
+    if (kind !== "growth" && !neutralSchemaReady) { setCatMsg("请先执行数据库升级"); return; }
     const exists = categories.some(c => c.name === nameInput.trim());
     if (exists) { setCatMsg("已存在同名项目"); return; }
     const name = nameInput.trim();
@@ -2463,6 +2592,7 @@ export default function Home() {
     if (result.error) { setCatMsg("添加失败: " + result.error.message); return; }
     setCategories(current => [...current.filter(category => category.id !== item.id), item]);
     if (kind === "neutral") setNewNeutralName("");
+    else if (kind === "entertainment") setNewPlayName("");
     else setNewCatName("");
     setCatMsg("");
     showToast("项目已添加");
@@ -2549,6 +2679,9 @@ export default function Home() {
   const displayNeutralCategories: UserCategory[] = neutralCategories.length > 0
     ? neutralCategories
     : DEFAULT_NEUTRAL_CATEGORIES.map((category, index) => ({ ...category, id: `default-neutral-${index}`, kind: "neutral", created_at: "" }));
+  const displayEntertainmentCategories: UserCategory[] = entertainmentCategories.length > 0
+    ? entertainmentCategories
+    : DEFAULT_ENTERTAINMENT_CATEGORIES.map((category, index) => ({ ...category, id: `default-play-${index}`, kind: "entertainment", created_at: "" }));
   const yesterdayTimelineSummary = summarizeTimelineDay(timelineSpans, timelineYesterday);
   const revealedRewardRate = Number(settlementReveal?.activity.entertainment_minutes_per_point || 0);
   const revealedLuckIndex = formatLuckIndex(revealedRewardRate, settlementReveal?.rangeMinimum || DEFAULT_REWARD_RATE_MIN, settlementReveal?.rangeMaximum || DEFAULT_REWARD_RATE_MAX);
@@ -2975,6 +3108,21 @@ export default function Home() {
               onAdd={() => void handleAddCategory("growth")}
             />
             <CategorySettingsEditor
+              title="娱乐项目"
+              categories={displayEntertainmentCategories}
+              newName={newPlayName}
+              newColor={newPlayColor}
+              editingCategoryId={editingCategoryId}
+              savingCategoryId={savingCategoryId}
+              enabled={neutralSchemaReady}
+              onNewNameChange={setNewPlayName}
+              onNewColorChange={setNewPlayColor}
+              onToggleColor={id => setEditingCategoryId(current => current === id ? null : id)}
+              onColorChange={handleCategoryColorChange}
+              onDelete={handleDeleteCategory}
+              onAdd={() => void handleAddCategory("entertainment")}
+            />
+            <CategorySettingsEditor
               title="中性项目"
               categories={displayNeutralCategories}
               newName={newNeutralName}
@@ -3028,48 +3176,71 @@ export default function Home() {
       )}
 
       <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1180px] flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-24 sm:px-6 lg:grid lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)] lg:gap-5 lg:pt-28">
-        {/* Compact RPG Status Bar */}
-        <section aria-label="玩家状态概览" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line/80 bg-panel/90 px-4 py-2.5 shadow-soft lg:col-span-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <span className="rounded-md border border-aqua/30 bg-aqua/15 px-2 py-0.5 text-xs font-bold tabular-nums text-aqua">
-                Lv.{characterProgress.level}
-              </span>
-              <span className="text-sm font-semibold text-slate-100">{characterProgress.title}</span>
-            </div>
-            <div className="hidden items-center gap-2 sm:flex">
-              <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
-                <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
+        {/* Compact RPG & Life DPS Status Bar */}
+        <section aria-label="玩家状态概览" className="space-y-2.5 rounded-xl border border-line/80 bg-panel/90 px-4 py-3 shadow-soft lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <span className="rounded-md border border-aqua/30 bg-aqua/15 px-2 py-0.5 text-xs font-bold tabular-nums text-aqua">
+                  Lv.{characterProgress.level}
+                </span>
+                <span className="text-sm font-semibold text-slate-100">{characterProgress.title}</span>
               </div>
-              <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
+              <div className="hidden items-center gap-2 sm:flex">
+                <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
+                  <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
+                </div>
+                <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
+                <Flame size={13} />{dailyStreak.currentStreak} 天连胜
+              </span>
+              <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${idleTriggersToday === 0 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : "border-coral/30 bg-coral/10 text-coral"}`}>
+                <ShieldCheck size={13} />{idleTriggersToday === 0 ? "今日零闲置" : `自动游玩 ${idleTriggersToday} 次`}
+              </span>
+              {gameInventory?.lucky_dice_armed && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                  <Dices size={12} />幸运骰子就绪
+                </span>
+              )}
+              {gameInventory?.double_charge_armed && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-300">
+                  <Zap size={12} />双倍充能 +25%
+                </span>
+              )}
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
-              <Flame size={13} />{dailyStreak.currentStreak} 天连胜
-            </span>
-            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${idleTriggersToday === 0 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : "border-coral/30 bg-coral/10 text-coral"}`}>
-              <ShieldCheck size={13} />{idleTriggersToday === 0 ? "今日零闲置" : `自动游玩 ${idleTriggersToday} 次`}
-            </span>
-            {gameInventory?.lucky_dice_armed && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                <Dices size={12} />幸运骰子就绪
-              </span>
-            )}
-            {gameInventory?.double_charge_armed && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-300">
-                <Zap size={12} />双倍充能 +25%
-              </span>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {yesterdayReport.hasAnyActivity && (
-              <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 text-xs font-semibold text-slate-300 transition hover:border-amber-400/45 hover:text-amber-300">
-                <Trophy size={13} />昨日 {yesterdayReport.grade} 级
+            <div className="flex shrink-0 items-center gap-2">
+              {yesterdayReport.hasAnyActivity && (
+                <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 text-xs font-semibold text-slate-300 transition hover:border-amber-400/45 hover:text-amber-300">
+                  <Trophy size={13} />昨日 {yesterdayReport.grade} 级
+                </button>
+              )}
+              <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "quests" : "dps"); scrollToSection("game-hall-section"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
+                <Gamepad2 size={14} />游戏大厅
+                {pendingGameRewardsCount > 0 && <span className="rounded-full bg-coral px-1.5 py-0.2 text-[10px] font-bold text-white">{pendingGameRewardsCount}</span>}
               </button>
-            )}
-            <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "quests" : "rpg"); scrollToSection("game-hall-section"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
-              <Gamepad2 size={14} />游戏大厅
-              {pendingGameRewardsCount > 0 && <span className="rounded-full bg-coral px-1.5 py-0.2 text-[10px] font-bold text-white">{pendingGameRewardsCount}</span>}
-            </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
+                <Gauge size={13} className="text-aqua" />今日密度
+                <strong className={`tabular-nums ${todayLifeDps.rank.tone}`}>{todayLifeDps.lifeDps} 分/h</strong>
+                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>{todayLifeDps.rank.shortLabel}</span>
+              </span>
+              <span className="tabular-nums text-slate-400">
+                成长 <strong className="text-aqua">{todayLifeDps.growthDps}</strong> / 娱乐 <strong className="text-coral">{todayLifeDps.joyDps}</strong> 分/h
+              </span>
+              {todayLifeDps.synergyActive && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                  <Sparkles size={11} />黄金平衡 ×1.15
+                </span>
+              )}
+            </div>
+            <p className="tabular-nums text-[11px] text-slate-400">
+              当前额度可畅享 <strong className="text-emerald-400">{playPower.highJoyHours}h</strong> 极致娱乐（10分）或{" "}
+              <strong className="text-coral">{playPower.junkJoyHours}h</strong> 低能刷手机（2分）
+            </p>
           </div>
         </section>
 
@@ -3257,6 +3428,12 @@ export default function Home() {
                         : "已达巅峰保底"}
                     </span>
                   </div>
+                  <div className="mt-1.5 flex items-center justify-between border-t border-line/50 pt-1.5 text-[11px]">
+                    <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{(focusScore * 2 * (gameInventory?.double_charge_armed ? 1.25 : 1)).toFixed(1)} 分/h</strong></span>
+                    <span className={`font-semibold tabular-nums ${liveQualityCritChance >= 0.18 ? "text-amber-300" : liveQualityCritChance > 0 ? "text-aqua" : "text-slate-500"}`}>
+                      UR暴击率 {Math.round(liveQualityCritChance * 100)}%
+                    </span>
+                  </div>
                 </div>
                 <FocusScoreControl value={focusScore} onChange={score => updateTimerScore("activity", score)} />
                 <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
@@ -3304,43 +3481,75 @@ export default function Home() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-coral">
                       <span className="timer-dot h-2.5 w-2.5 rounded-full bg-coral" />
-                      <p className="text-sm font-semibold">游玩计时</p>
+                      <p className="text-sm font-semibold">{activeTimer.category || "游玩计时"}</p>
                       {isAutoStartedPlay && (
                         <span className="rounded-full border border-coral/35 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-coral">闲置自动启动</span>
                       )}
                     </div>
-                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始</p>
+                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始 · {entertainmentTimerPreview.dps} 分/h</p>
                   </div>
                   <div className="text-right">
                     <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
                     <p className={`mt-1 text-xs tabular-nums ${totals.balance - entertainmentTimerPreview.chargedMinutes < 0 ? "text-coral" : "text-slate-500"}`}>预计剩余 {formatMinutes(totals.balance - entertainmentTimerPreview.chargedMinutes)} 分钟</p>
                   </div>
                 </div>
+                {entertainmentScore <= 4 && (
+                  <p className="rounded-md border border-coral/40 bg-coral/15 px-3 py-2 text-xs font-semibold text-coral">
+                    低能娱乐垃圾税生效中（+{formatMinutes(entertainmentTimerPreview.adjustmentPercent)}% 扣时）· 请切回成长或高质量娱乐！
+                  </p>
+                )}
                 <EntertainmentScoreControl value={entertainmentScore} onChange={score => updateTimerScore("entertainment", score)} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
-                <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-                  <Metric label="真实分钟" value={formatMinutes(entertainmentTimerPreview.actualMinutes)} />
-                  <Metric label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
-                  <Metric label="扣除分钟" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
+                <div className="grid grid-cols-4 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                  <Metric compact label="娱乐分" value={`+${entertainmentTimerPreview.joyPoints}`} />
+                  <Metric compact label="真实分" value={formatMinutes(entertainmentTimerPreview.actualMinutes)} />
+                  <Metric compact label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
+                  <Metric compact label="抵消" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
                 </div>
                 <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-14 w-full items-center justify-center gap-2 rounded-lg border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={19} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
               </div>
             ) : (
-              <button disabled={activeTimer !== null || timerAction !== null} onClick={() => startTimer("entertainment")} className="flex h-16 w-full items-center justify-center gap-3 rounded-lg border border-coral/35 bg-coral/10 text-base font-bold text-coral transition hover:bg-coral hover:text-white active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"><Play size={20} fill="currentColor" />游玩</button>
+              <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始游玩时间">
+                {displayEntertainmentCategories.map(category => (
+                  <button
+                    key={category.id}
+                    disabled={activeTimer !== null || timerAction !== null}
+                    onClick={() => void startTimer("entertainment", category.name)}
+                    className="group flex min-h-14 min-w-0 items-center gap-3 rounded-lg border border-line bg-elevated px-3.5 text-left transition hover:border-coral/55 hover:bg-line active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-white" style={{ backgroundColor: category.color }}>
+                      <Play size={15} fill="currentColor" />
+                    </span>
+                    <span className="min-w-0 truncate text-sm font-semibold text-slate-100">{category.name}</span>
+                  </button>
+                ))}
+              </div>
             )}
 
             {!activeTimer && (
               <details className="group/spend border-t border-line/70 pt-1">
                 <summary className="flex h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-slate-400 transition hover:text-slate-100"><span>补记游玩时间</span><ChevronDown className="transition-transform group-open/spend:rotate-180" size={17} /></summary>
                 <div className="flex flex-col gap-4 pt-3">
+                  <select
+                    aria-label="补记娱乐分类"
+                    value={selectedSpendCategory}
+                    onChange={e => setSelectedSpendCategory(e.target.value)}
+                    className="h-12 w-full rounded-lg border border-line bg-canvas px-3 text-sm text-slate-100 outline-none focus:border-coral/70"
+                  >
+                    {displayEntertainmentCategories.map(category => (
+                      <option key={category.id} value={category.name}>{category.name}</option>
+                    ))}
+                    <option value="">其他游玩</option>
+                  </select>
                   <div className="relative min-w-0">
                     <input className="h-14 w-full rounded-lg border border-line bg-canvas px-4 pr-14 text-lg text-slate-100 outline-none placeholder:text-slate-600 focus:border-coral/70" inputMode="numeric" placeholder="分钟数" value={spendMinutes} onChange={e => setSpendMinutes(e.target.value)} />
                     <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">分钟</span>
                   </div>
                   <EntertainmentScoreControl value={entertainmentScore} onChange={setEntertainmentScore} maximumAdjustmentPercent={entertainmentAdjustmentPercent} />
-                  <div className="grid grid-cols-3 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
-                    <Metric label="真实分钟" value={formatMinutes(manualEntertainmentPreview.actualMinutes)} />
-                    <Metric label="奖惩" value={formatSignedPercent(manualEntertainmentPreview.adjustmentPercent)} />
-                    <Metric label="扣除分钟" value={formatMinutes(manualEntertainmentPreview.chargedMinutes)} />
+                  <div className="grid grid-cols-4 divide-x divide-line rounded-lg border border-line bg-canvas/40 p-3 text-center text-sm">
+                    <Metric compact label="娱乐分" value={`+${manualEntertainmentPreview.joyPoints}`} />
+                    <Metric compact label="真实分" value={formatMinutes(manualEntertainmentPreview.actualMinutes)} />
+                    <Metric compact label="奖惩" value={formatSignedPercent(manualEntertainmentPreview.adjustmentPercent)} />
+                    <Metric compact label="抵消" value={formatMinutes(manualEntertainmentPreview.chargedMinutes)} />
                   </div>
                   <button disabled={saving !== null} onClick={addSpend} className="h-14 w-full rounded-lg border border-coral/30 bg-coral/15 px-5 font-semibold text-coral transition hover:bg-coral hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60">{saving === "spend" ? "保存中" : "确认体验并保存"}</button>
                 </div>
@@ -3413,6 +3622,11 @@ export default function Home() {
             gameLedgerEvents={gameLedgerEvents}
             checklistItems={checklistItemsSnapshot}
             yesterdayReport={yesterdayReport}
+            yesterdayLifeDps={yesterdayLifeDps}
+            seasonLifeDps={seasonLifeDps}
+            personalRecords={personalRecords}
+            growthLeaderboard={dpsRankings.growthLeaderboard}
+            joyLeaderboard={dpsRankings.joyLeaderboard}
             idleTriggersToday={idleTriggersToday}
             activeBoss={activeBoss}
             busyKey={gameBusyKey}
@@ -4054,7 +4268,7 @@ function TimelineRecordDetails({
         <p className="font-semibold text-indigo-300">中性计时 · 余额不变</p>
       ) : item.kind === "spend" ? (
         item.enjoyment_score !== null && item.enjoyment_score !== undefined ? (
-          <p>游玩体验 {formatMinutes(Number(item.enjoyment_score))} · 奖惩 {formatSignedPercent(Number(item.adjustment_percent || 0))} · <span className="font-semibold text-coral">余额扣除 {formatMinutes(item.amount || 0)}分钟</span></p>
+          <p>{item.category ? `${item.category} · ` : ""}体验 {formatMinutes(Number(item.enjoyment_score))} · +{formatMinutes(Number(item.joy_points || 0))} 娱乐分 · 奖惩 {formatSignedPercent(Number(item.adjustment_percent || 0))} · <span className="font-semibold text-coral">抵消 {formatMinutes(item.amount || 0)}分钟</span></p>
         ) : (
           <p><span className="font-semibold text-coral">余额扣除 {formatMinutes(item.amount || 0)}分钟</span></p>
         )
