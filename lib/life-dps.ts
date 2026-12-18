@@ -9,10 +9,11 @@ import {
 import type { ActivityRecord, EntertainmentSpend, UserCategory } from "@/lib/types";
 
 export const DPS_POINT_MULTIPLIER = 2;
+export const DPS_SCALE_MAX = 10;
 export const SYNERGY_MIN_GROWTH_HOURS = 0.5;
 export const SYNERGY_MIN_PLAY_HOURS = 0.25;
-export const SYNERGY_MIN_GROWTH_DPS = 12;
-export const SYNERGY_MIN_JOY_DPS = 14;
+export const SYNERGY_MIN_GROWTH_DPS = 6;
+export const SYNERGY_MIN_JOY_DPS = 7;
 export const SYNERGY_MULTIPLIER = 1.15;
 export const SYNERGY_MIN_REWARD_MINUTES = 5;
 export const SYNERGY_MAX_REWARD_MINUTES = 240;
@@ -63,22 +64,22 @@ export type DpsRankTier = {
 
 export function classifyDpsRank(dps: number): DpsRankTier {
   const safe = Number.isFinite(dps) ? dps : 0;
-  if (safe >= 18) {
+  if (safe >= 9) {
     return { code: "KING", label: "王者巅峰", shortLabel: "王者", tone: "text-amber-300", border: "border-amber-400/50", nextMinDps: null };
   }
-  if (safe >= 15) {
-    return { code: "DIAMOND", label: "钻石心流", shortLabel: "钻石", tone: "text-fuchsia-300", border: "border-fuchsia-400/45", nextMinDps: 18 };
+  if (safe >= 7.5) {
+    return { code: "DIAMOND", label: "钻石心流", shortLabel: "钻石", tone: "text-fuchsia-300", border: "border-fuchsia-400/45", nextMinDps: 9 };
   }
-  if (safe >= 12) {
-    return { code: "GOLD", label: "黄金高能", shortLabel: "黄金", tone: "text-aqua", border: "border-aqua/40", nextMinDps: 15 };
+  if (safe >= 6) {
+    return { code: "GOLD", label: "黄金高能", shortLabel: "黄金", tone: "text-aqua", border: "border-aqua/40", nextMinDps: 7.5 };
   }
-  if (safe >= 10) {
-    return { code: "SILVER", label: "白银稳健", shortLabel: "白银", tone: "text-sky-400", border: "border-sky-400/40", nextMinDps: 12 };
+  if (safe >= 5) {
+    return { code: "SILVER", label: "白银稳健", shortLabel: "白银", tone: "text-sky-400", border: "border-sky-400/40", nextMinDps: 6 };
   }
-  if (safe >= 8) {
-    return { code: "BRONZE", label: "青铜起步", shortLabel: "青铜", tone: "text-emerald-300", border: "border-emerald-400/35", nextMinDps: 10 };
+  if (safe >= 4) {
+    return { code: "BRONZE", label: "青铜起步", shortLabel: "青铜", tone: "text-emerald-300", border: "border-emerald-400/35", nextMinDps: 5 };
   }
-  return { code: "LOW", label: "低能休整", shortLabel: "休整", tone: "text-slate-400", border: "border-line", nextMinDps: 8 };
+  return { code: "LOW", label: "低能休整", shortLabel: "休整", tone: "text-slate-400", border: "border-line", nextMinDps: 4 };
 }
 
 export type LifeDpsSummary = {
@@ -115,11 +116,11 @@ export function calculateLifeDpsSummary(
     playHours += spendActualMinutes(s) / 60;
   }
 
-  const growthDps = growthHours > 0 ? growthPoints / growthHours : 0;
-  const joyDps = playHours > 0 ? joyPoints / playHours : 0;
+  const growthDps = growthHours > 0 ? growthPoints / growthHours / DPS_POINT_MULTIPLIER : 0;
+  const joyDps = playHours > 0 ? joyPoints / playHours / DPS_POINT_MULTIPLIER : 0;
   const totalLifePoints = growthPoints + joyPoints;
   const totalActiveHours = growthHours + playHours;
-  const lifeDps = totalActiveHours > 0 ? totalLifePoints / totalActiveHours : 0;
+  const lifeDps = totalActiveHours > 0 ? totalLifePoints / totalActiveHours / DPS_POINT_MULTIPLIER : 0;
 
   const synergyActive =
     growthHours >= SYNERGY_MIN_GROWTH_HOURS
@@ -207,8 +208,8 @@ export function buildActivityDpsRankings(
 
   const growthLeaderboard: ActivityDpsRankingRow[] = Array.from(growthAgg.entries())
     .map(([name, stat]) => {
-      const avgDps = stat.hours > 0 ? stat.points / stat.hours : 0;
-      const verdict = avgDps >= 17 ? "王牌心流" : avgDps >= 13 ? "高效核心" : avgDps >= 9 ? "稳步推进" : "效率偏低";
+      const avgDps = stat.hours > 0 ? stat.points / stat.hours / DPS_POINT_MULTIPLIER : 0;
+      const verdict = avgDps >= 8.5 ? "王牌心流" : avgDps >= 6.5 ? "高效核心" : avgDps >= 4.5 ? "稳步推进" : "效率偏低";
       return {
         name,
         color: colorByName.get(name) || "#42C7BA",
@@ -239,8 +240,8 @@ export function buildActivityDpsRankings(
 
   const joyLeaderboard: ActivityDpsRankingRow[] = Array.from(joyAgg.entries())
     .map(([name, stat]) => {
-      const avgDps = stat.hours > 0 ? stat.points / stat.hours : 0;
-      const verdict = avgDps >= 15 ? "顶级快乐" : avgDps >= 11 ? "优质娱乐" : avgDps >= 8 ? "常规消遣" : "多巴胺垃圾";
+      const avgDps = stat.hours > 0 ? stat.points / stat.hours / DPS_POINT_MULTIPLIER : 0;
+      const verdict = avgDps >= 7.5 ? "顶级快乐" : avgDps >= 5.5 ? "优质娱乐" : avgDps >= 4 ? "常规消遣" : "多巴胺垃圾";
       return {
         name,
         color: colorByName.get(name) || (name === "闲置自动" ? "#FF7664" : "#F59E0B"),
@@ -280,7 +281,7 @@ export function calculatePersonalRecords(
     const hrs = Math.max(0, Number(r.decimal_hours) || 0);
     const pts = Math.max(0, Number(r.points) || 0);
     if (hrs >= 20 / 60) {
-      const dps = pts / hrs;
+      const dps = pts / hrs / DPS_POINT_MULTIPLIER;
       if (dps > bestGrowthSessionDps) bestGrowthSessionDps = dps;
     }
     const key = formatBusinessDate(r.created_at, "date-key");
@@ -294,7 +295,7 @@ export function calculatePersonalRecords(
     const hrs = spendActualMinutes(s) / 60;
     const pts = spendJoyPoints(s);
     if (hrs >= 15 / 60) {
-      const dps = pts / hrs;
+      const dps = pts / hrs / DPS_POINT_MULTIPLIER;
       if (dps > bestJoySessionDps) bestJoySessionDps = dps;
     }
     const key = formatBusinessDate(s.created_at, "date-key");
@@ -311,7 +312,7 @@ export function calculatePersonalRecords(
 
   for (const [dateKey, stat] of dayMap.entries()) {
     if (stat.hours >= 2) {
-      const dps = stat.points / stat.hours;
+      const dps = stat.points / stat.hours / DPS_POINT_MULTIPLIER;
       if (dps > bestDayLifeDps) {
         bestDayLifeDps = dps;
         bestDayLifeDpsDate = dateKey;
@@ -345,11 +346,11 @@ export function calculateDpsRankProgress(dps: number): DpsRankProgress {
   const rank = classifyDpsRank(safe);
   const floors: Record<DpsRankTier["code"], number> = {
     LOW: 0,
-    BRONZE: 8,
-    SILVER: 10,
-    GOLD: 12,
-    DIAMOND: 15,
-    KING: 18,
+    BRONZE: 4,
+    SILVER: 5,
+    GOLD: 6,
+    DIAMOND: 7.5,
+    KING: 9,
   };
   const currentFloor = floors[rank.code];
   if (rank.nextMinDps === null) {
@@ -588,9 +589,9 @@ export function detectNewPersonalRecords(
     });
   };
 
-  check("bestGrowthSessionDps", "单次最高成长密度", "分/h", previous.bestGrowthSessionDps, next.bestGrowthSessionDps, 12);
-  check("bestJoySessionDps", "单次最高娱乐密度", "分/h", previous.bestJoySessionDps, next.bestJoySessionDps, 12);
-  check("bestDayLifeDps", "单日最高生命密度", "分/h", previous.bestDayLifeDps, next.bestDayLifeDps, 12);
+  check("bestGrowthSessionDps", "单次最高成长密度", "/10", previous.bestGrowthSessionDps, next.bestGrowthSessionDps, 6);
+  check("bestJoySessionDps", "单次最高娱乐密度", "/10", previous.bestJoySessionDps, next.bestJoySessionDps, 6);
+  check("bestDayLifeDps", "单日最高生命密度", "/10", previous.bestDayLifeDps, next.bestDayLifeDps, 6);
   check("bestDayLifePoints", "单日最高人生总分", "分", previous.bestDayLifePoints, next.bestDayLifePoints, 60);
 
   return broken;

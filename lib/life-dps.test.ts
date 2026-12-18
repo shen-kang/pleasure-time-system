@@ -62,15 +62,15 @@ test("spendJoyPoints reads stored joy_points or computes from actual minutes and
   assert.equal(spendJoyPoints(makeSpend({ actual_minutes: 60, enjoyment_score: null, joy_points: null })), 10);
 });
 
-test("life DPS summary computes dual-wing DPS and triggers synergy at >=12 growth & >=14 joy DPS", () => {
+test("life DPS summary computes 10-point dual-wing DPS and triggers synergy at >=6 growth & >=7 joy DPS", () => {
   const summary = calculateLifeDpsSummary(
-    [makeActivity({ decimal_hours: 2, points: 32, focus_score: 8 })], // 16 DPS
-    [makeSpend({ actual_minutes: 60, enjoyment_score: 8 })], // 16 DPS
+    [makeActivity({ decimal_hours: 2, points: 32, focus_score: 8 })], // 8.0 /10
+    [makeSpend({ actual_minutes: 60, enjoyment_score: 8 })], // 8.0 /10
   );
 
-  assert.equal(summary.growthDps, 16);
-  assert.equal(summary.joyDps, 16);
-  assert.equal(summary.lifeDps, 16);
+  assert.equal(summary.growthDps, 8);
+  assert.equal(summary.joyDps, 8);
+  assert.equal(summary.lifeDps, 8);
   assert.equal(summary.totalLifePoints, 48);
   assert.equal(summary.synergyActive, true);
   assert.equal(summary.effectiveLifePoints, Number((48 * 1.15).toFixed(1)));
@@ -108,7 +108,7 @@ test("activity DPS rankings separate growth and joy leaderboards and flag low-qu
   );
 
   assert.equal(growthLeaderboard[0].name, "投资");
-  assert.equal(growthLeaderboard[0].avgDps, 18);
+  assert.equal(growthLeaderboard[0].avgDps, 9);
   assert.equal(joyLeaderboard[0].name, "健身社交");
   assert.equal(joyLeaderboard[0].verdict, "顶级快乐");
   assert.equal(joyLeaderboard[1].name, "刷手机");
@@ -126,9 +126,9 @@ test("personal records enforce minimum duration thresholds and compute daily bes
     ],
   );
 
-  assert.equal(records.bestGrowthSessionDps, 18);
-  assert.equal(records.bestJoySessionDps, 18);
-  assert.equal(records.bestDayLifeDps, 18);
+  assert.equal(records.bestGrowthSessionDps, 9);
+  assert.equal(records.bestJoySessionDps, 9);
+  assert.equal(records.bestDayLifeDps, 9);
   assert.equal(records.bestDayLifeDpsDate, "2026-12-17");
   assert.equal(classifyDpsRank(records.bestDayLifeDps).code, "KING");
 });
@@ -152,7 +152,7 @@ test("monthly season resets on calendar month boundary and archives past months"
   assert.equal(current.daysRemaining, 12);
   assert.equal(current.activeDays, 1);
   assert.equal(current.goldenBalanceDays, 1);
-  assert.equal(current.summary.lifeDps, 18);
+  assert.equal(current.summary.lifeDps, 9);
   assert.equal(current.summary.rank.code, "KING");
   assert.equal(current.rankProgress.progressRatio, 1);
 
@@ -160,8 +160,8 @@ test("monthly season resets on calendar month boundary and archives past months"
   assert.equal(past.length, 1);
   assert.equal(past[0].monthKey, "2026-11");
   assert.equal(past[0].goldenBalanceDays, 1);
-  assert.equal(past[0].summary.growthDps, 12);
-  assert.equal(past[0].summary.joyDps, 16);
+  assert.equal(past[0].summary.growthDps, 6);
+  assert.equal(past[0].summary.joyDps, 8);
 });
 
 test("golden balance days and synergy bonus compute real reward minutes and calendar markers", () => {
@@ -191,17 +191,17 @@ test("golden balance days and synergy bonus compute real reward minutes and cale
 
 test("detectNewPersonalRecords catches growth, joy, daily DPS, and daily points records", () => {
   const prev = {
-    bestGrowthSessionDps: 16,
-    bestJoySessionDps: 15,
-    bestDayLifeDps: 14,
+    bestGrowthSessionDps: 8,
+    bestJoySessionDps: 7.5,
+    bestDayLifeDps: 7,
     bestDayLifeDpsDate: "2026-12-10",
     bestDayLifePoints: 100,
     bestDayLifePointsDate: "2026-12-10",
   };
   const next = {
-    bestGrowthSessionDps: 18.5,
-    bestJoySessionDps: 15,
-    bestDayLifeDps: 16.2,
+    bestGrowthSessionDps: 9.2,
+    bestJoySessionDps: 7.5,
+    bestDayLifeDps: 8.1,
     bestDayLifeDpsDate: "2026-12-19",
     bestDayLifePoints: 120,
     bestDayLifePointsDate: "2026-12-19",
@@ -212,12 +212,12 @@ test("detectNewPersonalRecords catches growth, joy, daily DPS, and daily points 
     broken.map(b => b.key),
     ["bestGrowthSessionDps", "bestDayLifeDps", "bestDayLifePoints"],
   );
-  assert.equal(broken[0].delta, 2.5);
+  assert.equal(broken[0].delta, 1.2);
   assert.equal(broken[0].isFirstRecord, false);
 
-  const progress = calculateDpsRankProgress(13.5);
-  assert.equal(progress.currentFloor, 12);
-  assert.equal(progress.nextTarget, 15);
+  const progress = calculateDpsRankProgress(6.75);
+  assert.equal(progress.currentFloor, 6);
+  assert.equal(progress.nextTarget, 7.5);
   assert.equal(progress.progressRatio, 0.5);
-  assert.equal(progress.remainingDps, 1.5);
+  assert.equal(progress.remainingDps, 0.8);
 });

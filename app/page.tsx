@@ -1203,7 +1203,7 @@ export default function Home() {
     return {
       ...charge,
       joyPoints: Number(joyPoints.toFixed(1)),
-      dps: Number((entertainmentScore * 2).toFixed(1)),
+      dps: Number(entertainmentScore.toFixed(1)),
     };
   }, [entertainmentAdjustmentPercent, entertainmentScore, liveElapsedSeconds]);
   const manualEntertainmentPreview = useMemo(() => {
@@ -1972,17 +1972,17 @@ export default function Home() {
         playCue("entertainment", soundEnabled);
         const earnedJoy = spendJoyPoints(result.spend);
         const actualHrs = Math.max(1e-6, Number(result.spend.actual_minutes || result.spend.minutes) / 60);
-        const sessionDps = earnedJoy / actualHrs;
+        const sessionDps = earnedJoy / actualHrs / 2;
         if (brokenRecords.length > 0) {
           setNewRecordCelebration({
             title: `${result.spend.category || "高质量游玩"} · 打破个人纪录！`,
-            subtitle: `本场游玩狂赚 +${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} 分/h）`,
+            subtitle: `本场游玩狂赚 +${formatMinutes(earnedJoy)} 娱乐分（密度 ${sessionDps.toFixed(1)} /10）`,
             records: brokenRecords,
           });
           playCue("activity", soundEnabled, "UR");
         }
         showToast(
-          `${brokenRecords.length > 0 ? "🏆 新纪录！" : ""}+${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} 分/h）· 抵消 ${formatMinutes(Number(result.spend.minutes))} 分钟`,
+          `${brokenRecords.length > 0 ? "🏆 新纪录！" : ""}+${formatMinutes(earnedJoy)} 娱乐分（${sessionDps.toFixed(1)} /10）· 抵消 ${formatMinutes(Number(result.spend.minutes))} 分钟`,
         );
       } else if (result.record) {
         showToast(`${result.record.category} ${formatTimelineDuration(Number(result.record.duration_seconds))}，余额不变`);
@@ -2505,10 +2505,10 @@ export default function Home() {
       playCue("entertainment", soundEnabled);
       setSpendMinutes("");
       if (brokenRecords.length > 0) {
-        const sessionDps = joyPoints / (actualMinutes / 60);
+        const sessionDps = joyPoints / (actualMinutes / 60) / 2;
         setNewRecordCelebration({
           title: `${item.category || "高质量游玩"} · 打破个人纪录！`,
-          subtitle: `本次记录获得 +${formatMinutes(joyPoints)} 娱乐分（${sessionDps.toFixed(1)} 分/h）`,
+          subtitle: `本次记录获得 +${formatMinutes(joyPoints)} 娱乐分（密度 ${sessionDps.toFixed(1)} /10）`,
           records: brokenRecords,
         });
         playCue("activity", soundEnabled, "UR");
@@ -3498,7 +3498,7 @@ export default function Home() {
                     <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
                       {todayLifeDps.lifeDps}
                     </span>
-                    <span className="text-xs font-semibold text-slate-400">分/h</span>
+                    <span className="text-xs font-semibold text-slate-400">/ 10</span>
                   </div>
                 </div>
                 <span className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
@@ -3525,28 +3525,28 @@ export default function Home() {
                     <Sparkles size={10} />黄金平衡 ×1.15
                   </span>
                 ) : (
-                  <span className="text-[10px] tabular-nums text-slate-500">门槛 12 / 14 分/h</span>
+                  <span className="text-[10px] tabular-nums text-slate-500">门槛 6.0 / 7.0</span>
                 )}
               </div>
               <div className="mt-2.5 space-y-2">
                 <div>
                   <div className="flex items-center justify-between text-xs tabular-nums">
                     <span className="font-semibold text-aqua">成长翼</span>
-                    <span className="font-bold text-slate-100">{todayLifeDps.growthDps} <span className="text-[10px] font-normal text-slate-500">分/h（{todayLifeDps.growthHours}h）</span></span>
+                    <span className="font-bold text-slate-100">{todayLifeDps.growthDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.growthHours}h）</span></span>
                   </div>
                   <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-canvas/80">
-                    <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 20) * 100)}%` }} />
-                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 20) * 100}%` }} />
+                    <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
+                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 10) * 100}%` }} />
                   </div>
                 </div>
                 <div>
                   <div className="flex items-center justify-between text-xs tabular-nums">
                     <span className="font-semibold text-coral">娱乐翼</span>
-                    <span className="font-bold text-slate-100">{todayLifeDps.joyDps} <span className="text-[10px] font-normal text-slate-500">分/h（{todayLifeDps.playHours}h）</span></span>
+                    <span className="font-bold text-slate-100">{todayLifeDps.joyDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.playHours}h）</span></span>
                   </div>
                   <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-canvas/80">
-                    <div className="h-full rounded-full bg-coral transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 20) * 100)}%` }} />
-                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 20) * 100}%` }} />
+                    <div className="h-full rounded-full bg-coral transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 10) * 100)}%` }} />
+                    <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 10) * 100}%` }} />
                   </div>
                 </div>
               </div>
@@ -3567,7 +3567,7 @@ export default function Home() {
                   <span className="truncate text-slate-500">
                     {todayLifeDps.synergyActive
                       ? "结算当前计时后即可领取 ×1.15 实质加奖"
-                      : "成长 ≥12（满30m）且娱乐 ≥14（满15m）点亮金日"}
+                      : "成长 ≥6.0（满30m）且娱乐 ≥7.0（满15m）点亮金日"}
                   </span>
                 )}
               </div>
@@ -3800,7 +3800,7 @@ export default function Home() {
                     </span>
                   </div>
                   <div className="mt-1.5 flex items-center justify-between border-t border-line/50 pt-1.5 text-[11px]">
-                    <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{(focusScore * 2 * (gameInventory?.double_charge_armed ? 1.25 : 1)).toFixed(1)} 分/h</strong></span>
+                    <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{(focusScore * (gameInventory?.double_charge_armed ? 1.25 : 1)).toFixed(1)} /10</strong></span>
                     <span className={`font-semibold tabular-nums ${liveQualityCritChance >= 0.18 ? "text-amber-300" : liveQualityCritChance > 0 ? "text-aqua" : "text-slate-500"}`}>
                       UR暴击率 {Math.round(liveQualityCritChance * 100)}%
                     </span>
@@ -3857,7 +3857,7 @@ export default function Home() {
                         <span className="rounded-full border border-coral/35 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-coral">闲置自动启动</span>
                       )}
                     </div>
-                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始 · {entertainmentTimerPreview.dps} 分/h</p>
+                    <p className="mt-2 text-xs text-slate-500">{formatBusinessDate(activeTimer.started_at, "time-seconds")} 开始 · 密度 {entertainmentTimerPreview.dps} /10</p>
                   </div>
                   <div className="text-right">
                     <p className="text-3xl font-semibold tabular-nums text-slate-100">{formatElapsed(liveElapsedSeconds)}</p>
@@ -4123,7 +4123,7 @@ export default function Home() {
                     return (
                       <div className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${dayDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.08]" : "border-line/70 bg-elevated/40"}`}>
                         <span className="tabular-nums text-slate-300">
-                          当日密度 <strong className={dayDps.rank.tone}>{dayDps.lifeDps} 分/h（{dayDps.rank.shortLabel}）</strong>
+                          当日密度 <strong className={dayDps.rank.tone}>{dayDps.lifeDps} /10（{dayDps.rank.shortLabel}）</strong>
                           {" · "}成长 <span className="text-aqua">{dayDps.growthDps}</span> / 娱乐 <span className="text-coral">{dayDps.joyDps}</span>
                         </span>
                         {dayDps.synergyActive && (

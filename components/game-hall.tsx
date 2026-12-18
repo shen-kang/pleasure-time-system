@@ -274,11 +274,11 @@ export function GameHall({
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-2">
                   <span className={`text-xl font-bold ${monthlySeason.summary.rank.tone}`}>{monthlySeason.summary.rank.label}</span>
-                  <span className="text-sm font-semibold tabular-nums text-slate-100">{monthlySeason.summary.lifeDps} 分/h</span>
+                  <span className="text-sm font-semibold tabular-nums text-slate-100">{monthlySeason.summary.lifeDps} /10</span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  成长密度 <span className="text-aqua">{monthlySeason.summary.growthDps} 分/h</span> · 娱乐密度{" "}
-                  <span className="text-coral">{monthlySeason.summary.joyDps} 分/h</span> · 黄金平衡{" "}
+                  成长密度 <span className="text-aqua">{monthlySeason.summary.growthDps}</span> · 娱乐密度{" "}
+                  <span className="text-coral">{monthlySeason.summary.joyDps}</span> · 黄金平衡{" "}
                   <span className="font-semibold text-amber-300">{monthlySeason.goldenBalanceDays} 天</span>
                 </p>
               </div>
@@ -290,8 +290,8 @@ export function GameHall({
                 </p>
                 <p className="mt-0.5 font-semibold text-aqua">
                   {monthlySeason.rankProgress.nextTarget
-                    ? `冲刺 ${monthlySeason.rankProgress.nextTarget} 分/h（差 ${monthlySeason.rankProgress.remainingDps}）`
-                    : "已登顶王者段位 18+"}
+                    ? `冲刺 ${monthlySeason.rankProgress.nextTarget} /10（差 ${monthlySeason.rankProgress.remainingDps}）`
+                    : "已登顶王者段位 9.0+"}
                 </p>
               </div>
             </div>
@@ -306,7 +306,7 @@ export function GameHall({
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
               <p className="text-[11px] text-slate-500">最高单日密度</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums text-amber-300">{personalRecords.bestDayLifeDps} 分/h</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-amber-300">{personalRecords.bestDayLifeDps} /10</p>
               {personalRecords.bestDayLifeDpsDate && (
                 <p className="mt-0.5 text-[10px] text-slate-500">{personalRecords.bestDayLifeDpsDate}</p>
               )}
@@ -320,12 +320,12 @@ export function GameHall({
             </div>
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
               <p className="text-[11px] text-slate-500">单次最高成长</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums text-sky-400">{personalRecords.bestGrowthSessionDps} 分/h</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-sky-400">{personalRecords.bestGrowthSessionDps} /10</p>
               <p className="mt-0.5 text-[10px] text-slate-500">≥20 分钟场次</p>
             </div>
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
               <p className="text-[11px] text-slate-500">单次最高娱乐</p>
-              <p className="mt-1 text-lg font-semibold tabular-nums text-coral">{personalRecords.bestJoySessionDps} 分/h</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-coral">{personalRecords.bestJoySessionDps} /10</p>
               <p className="mt-0.5 text-[10px] text-slate-500">≥15 分钟场次</p>
             </div>
           </div>
@@ -334,7 +334,7 @@ export function GameHall({
             <div className="rounded-lg border border-line bg-elevated/40 p-3.5">
               <div className="mb-2.5 flex items-center justify-between">
                 <p className="text-sm font-semibold text-coral">顶级快乐配方榜</p>
-                <span className="text-[11px] text-slate-500">按娱乐分/h</span>
+                <span className="text-[11px] text-slate-500">10 分制均分</span>
               </div>
               {joyLeaderboard.length === 0 ? (
                 <p className="py-5 text-center text-xs text-slate-500">开始记录分类游玩后生成快乐排行</p>
@@ -346,11 +346,11 @@ export function GameHall({
                         <span className="w-4 shrink-0 text-[11px] font-bold text-slate-500">{idx + 1}</span>
                         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: row.color }} />
                         <span className="truncate font-semibold text-slate-100">{row.name}</span>
-                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${row.avgDps < 8 ? "bg-coral/15 text-coral" : row.avgDps >= 15 ? "bg-amber-400/15 text-amber-300" : "bg-elevated text-slate-300"}`}>
+                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${row.avgDps < 4 ? "bg-coral/15 text-coral" : row.avgDps >= 7.5 ? "bg-amber-400/15 text-amber-300" : "bg-elevated text-slate-300"}`}>
                           {row.verdict}
                         </span>
                       </div>
-                      <span className="shrink-0 font-semibold tabular-nums text-coral">{row.avgDps} 分/h</span>
+                      <span className="shrink-0 font-semibold tabular-nums text-coral">{row.avgDps} /10</span>
                     </li>
                   ))}
                 </ul>
@@ -360,7 +360,7 @@ export function GameHall({
             <div className="rounded-lg border border-line bg-elevated/40 p-3.5">
               <div className="mb-2.5 flex items-center justify-between">
                 <p className="text-sm font-semibold text-aqua">高能成长效率榜</p>
-                <span className="text-[11px] text-slate-500">按成长分/h</span>
+                <span className="text-[11px] text-slate-500">10 分制均分</span>
               </div>
               {growthLeaderboard.length === 0 ? (
                 <p className="py-5 text-center text-xs text-slate-500">完成一次成长计时后生成效率排行</p>
@@ -376,7 +376,7 @@ export function GameHall({
                           {row.verdict}
                         </span>
                       </div>
-                      <span className="shrink-0 font-semibold tabular-nums text-aqua">{row.avgDps} 分/h</span>
+                      <span className="shrink-0 font-semibold tabular-nums text-aqua">{row.avgDps} /10</span>
                     </li>
                   ))}
                 </ul>
@@ -400,7 +400,7 @@ export function GameHall({
                       <span className="font-mono text-[10px] text-slate-400">{season.seasonCode}</span>
                       <span className={`font-bold ${season.summary.rank.tone}`}>{season.summary.rank.shortLabel}</span>
                     </div>
-                    <p className="mt-1 font-semibold tabular-nums text-slate-100">{season.summary.lifeDps} 分/h</p>
+                    <p className="mt-1 font-semibold tabular-nums text-slate-100">{season.summary.lifeDps} /10</p>
                     <p className="mt-0.5 text-[10px] tabular-nums text-slate-500">
                       {season.activeDays} 天活跃 · ✦ {season.goldenBalanceDays} 金日
                     </p>
@@ -617,7 +617,7 @@ export function GameHall({
                   <p className="text-sm font-semibold">黄金平衡日 ×1.15 实质加奖</p>
                 </div>
                 <p className="mt-1 text-xs text-slate-400">
-                  单日成长 ≥12 分/h（满 30m）且娱乐 ≥14 分/h（满 15m），人生总分额外 +15% 折算进可用余额
+                  单日成长 ≥6.0（满 30m）且娱乐 ≥7.0（满 15m），人生总分额外 +15% 折算进可用余额
                 </p>
               </div>
             </div>
@@ -630,7 +630,7 @@ export function GameHall({
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-200">{target.label}（{target.dateKey}）</p>
                       <p className="mt-0.5 tabular-nums text-[11px] text-slate-500">
-                        成长 {target.summary.growthDps} / 娱乐 {target.summary.joyDps} 分/h
+                        成长 {target.summary.growthDps} / 娱乐 {target.summary.joyDps}（10分制）
                         {ready ? ` · +${target.bonusPoints} 人生分 → +${target.bonusMinutes} 分钟` : " · 尚未达成双翼共振"}
                       </p>
                     </div>
@@ -982,7 +982,7 @@ export function GameHall({
             <p>
               昨日综合密度：
               <span className={`font-semibold ${yesterdayLifeDps.rank.tone}`}>
-                {yesterdayLifeDps.lifeDps} 分/h（{yesterdayLifeDps.rank.label}）
+                {yesterdayLifeDps.lifeDps} /10（{yesterdayLifeDps.rank.label}）
               </span>
               {" · "}娱乐积分 <span className="font-semibold text-coral">+{yesterdayLifeDps.joyPoints}</span>
               {yesterdayLifeDps.synergyActive && (
