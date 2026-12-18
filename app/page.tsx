@@ -20,8 +20,8 @@ import {
   buildPastMonthlySeasons,
   calculateDpsRankProgress,
   calculateLifeDpsSummary,
+  calculateMonthlyPersonalRecords,
   calculateMonthlySeasonSummary,
-  calculatePersonalRecords,
   calculatePlayPowerComparison,
   calculateQualityCritChance,
   calculateSynergyBonus,
@@ -1423,8 +1423,8 @@ export default function Home() {
     [categories, records, spends],
   );
   const personalRecords = useMemo(
-    () => calculatePersonalRecords(records, spends),
-    [records, spends],
+    () => calculateMonthlyPersonalRecords(records, spends, timerNow),
+    [records, spends, timerNow],
   );
   const claimedGameEventKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -1963,7 +1963,7 @@ export default function Home() {
         : spends;
       const brokenRecords = detectNewPersonalRecords(
         personalRecords,
-        calculatePersonalRecords(nextRecordsForCheck, nextSpendsForCheck),
+        calculateMonthlyPersonalRecords(nextRecordsForCheck, nextSpendsForCheck, timerNow),
       );
       applyTimerResult(result);
       if (kind === "activity" && result.record) {
@@ -2499,7 +2499,7 @@ export default function Home() {
       const nextSpends = [item, ...spends.filter(spend => spend.id !== item.id)];
       const brokenRecords = detectNewPersonalRecords(
         personalRecords,
-        calculatePersonalRecords(records, nextSpends),
+        calculateMonthlyPersonalRecords(records, nextSpends, timerNow),
       );
       setSpends(nextSpends);
       playCue("entertainment", soundEnabled);

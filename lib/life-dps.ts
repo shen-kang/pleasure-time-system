@@ -334,6 +334,21 @@ export function calculatePersonalRecords(
   };
 }
 
+export function calculateMonthlyPersonalRecords(
+  records: ActivityRecord[],
+  spends: EntertainmentSpend[],
+  now: Date | number | string = new Date(),
+): PersonalRecords {
+  const monthKey = formatBusinessDate(now, "month-key");
+  const monthRecords = records.filter(
+    r => r.record_kind !== "neutral" && formatBusinessDate(r.created_at, "month-key") === monthKey,
+  );
+  const monthSpends = spends.filter(
+    s => formatBusinessDate(s.created_at, "month-key") === monthKey,
+  );
+  return calculatePersonalRecords(monthRecords, monthSpends);
+}
+
 export type DpsRankProgress = {
   currentFloor: number;
   nextTarget: number | null;
@@ -589,10 +604,10 @@ export function detectNewPersonalRecords(
     });
   };
 
-  check("bestGrowthSessionDps", "单次最高成长密度", "/10", previous.bestGrowthSessionDps, next.bestGrowthSessionDps, 6);
-  check("bestJoySessionDps", "单次最高娱乐密度", "/10", previous.bestJoySessionDps, next.bestJoySessionDps, 6);
-  check("bestDayLifeDps", "单日最高生命密度", "/10", previous.bestDayLifeDps, next.bestDayLifeDps, 6);
-  check("bestDayLifePoints", "单日最高人生总分", "分", previous.bestDayLifePoints, next.bestDayLifePoints, 60);
+  check("bestGrowthSessionDps", "本月单次最高成长密度", "/10", previous.bestGrowthSessionDps, next.bestGrowthSessionDps, 6);
+  check("bestJoySessionDps", "本月单次最高娱乐密度", "/10", previous.bestJoySessionDps, next.bestJoySessionDps, 6);
+  check("bestDayLifeDps", "本月最高单日密度", "/10", previous.bestDayLifeDps, next.bestDayLifeDps, 6);
+  check("bestDayLifePoints", "本月最高单日总分", "分", previous.bestDayLifePoints, next.bestDayLifePoints, 60);
 
   return broken;
 }

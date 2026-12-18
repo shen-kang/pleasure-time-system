@@ -6,6 +6,7 @@ import {
   calculateDpsRankProgress,
   calculateGoldenBalanceDays,
   calculateLifeDpsSummary,
+  calculateMonthlyPersonalRecords,
   calculateMonthlySeasonSummary,
   calculatePersonalRecords,
   calculatePlayPowerComparison,
@@ -220,4 +221,22 @@ test("detectNewPersonalRecords catches growth, joy, daily DPS, and daily points 
   assert.equal(progress.nextTarget, 7.5);
   assert.equal(progress.progressRatio, 0.5);
   assert.equal(progress.remainingDps, 0.8);
+});
+
+test("calculateMonthlyPersonalRecords scopes records to the current calendar month", () => {
+  const now = new Date("2026-12-19T02:15:00+08:00");
+  const recs = [
+    makeActivity({ id: "nov-outlier", decimal_hours: 10, points: 500, focus_score: 10, created_at: "2026-11-19T10:00:00+08:00" }),
+    makeActivity({ id: "dec-valid", decimal_hours: 2, points: 32, focus_score: 8, created_at: "2026-12-10T10:00:00+08:00" }),
+  ];
+  const spds = [
+    makeSpend({ id: "nov-play", actual_minutes: 60, enjoyment_score: 10, created_at: "2026-11-19T20:00:00+08:00" }),
+    makeSpend({ id: "dec-play", actual_minutes: 60, enjoyment_score: 7.5, created_at: "2026-12-10T20:00:00+08:00" }),
+  ];
+
+  const monthly = calculateMonthlyPersonalRecords(recs, spds, now);
+  assert.equal(monthly.bestDayLifePoints, 47);
+  assert.equal(monthly.bestDayLifePointsDate, "2026-12-10");
+  assert.equal(monthly.bestGrowthSessionDps, 8);
+  assert.equal(monthly.bestJoySessionDps, 7.5);
 });

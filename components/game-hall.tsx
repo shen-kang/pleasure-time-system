@@ -305,26 +305,26 @@ export function GameHall({
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
-              <p className="text-[11px] text-slate-500">最高单日密度</p>
+              <p className="text-[11px] text-slate-500">本月最高单日密度</p>
               <p className="mt-1 text-lg font-semibold tabular-nums text-amber-300">{personalRecords.bestDayLifeDps} /10</p>
               {personalRecords.bestDayLifeDpsDate && (
                 <p className="mt-0.5 text-[10px] text-slate-500">{personalRecords.bestDayLifeDpsDate}</p>
               )}
             </div>
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
-              <p className="text-[11px] text-slate-500">最高单日总分</p>
+              <p className="text-[11px] text-slate-500">本月最高单日总分</p>
               <p className="mt-1 text-lg font-semibold tabular-nums text-aqua">{personalRecords.bestDayLifePoints}</p>
               {personalRecords.bestDayLifePointsDate && (
                 <p className="mt-0.5 text-[10px] text-slate-500">{personalRecords.bestDayLifePointsDate}</p>
               )}
             </div>
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
-              <p className="text-[11px] text-slate-500">单次最高成长</p>
+              <p className="text-[11px] text-slate-500">本月单次最高成长</p>
               <p className="mt-1 text-lg font-semibold tabular-nums text-sky-400">{personalRecords.bestGrowthSessionDps} /10</p>
               <p className="mt-0.5 text-[10px] text-slate-500">≥20 分钟场次</p>
             </div>
             <div className="rounded-lg border border-line bg-elevated/45 p-3">
-              <p className="text-[11px] text-slate-500">单次最高娱乐</p>
+              <p className="text-[11px] text-slate-500">本月单次最高娱乐</p>
               <p className="mt-1 text-lg font-semibold tabular-nums text-coral">{personalRecords.bestJoySessionDps} /10</p>
               <p className="mt-0.5 text-[10px] text-slate-500">≥15 分钟场次</p>
             </div>
