@@ -2941,24 +2941,24 @@ export default function Home() {
       {/* Top bar */}
       <header className="safe-top fixed left-0 right-0 top-0 z-50 border-b border-line/70 bg-canvas/85 backdrop-blur-xl">
         <div className="mx-auto flex w-full max-w-[96rem] items-center justify-between gap-2 px-4 py-1.5 sm:px-6 lg:px-7">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => navigateToView("workspace")}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-aqua/30 bg-aqua/15 text-aqua shadow-soft transition hover:brightness-110"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-aqua/30 bg-aqua/15 text-aqua shadow-soft transition hover:brightness-110 sm:h-10 sm:w-10"
               aria-label="回到专注工作台"
             >
-              <Gamepad2 size={20} />
+              <Gamepad2 size={19} />
             </button>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <p className="truncate text-sm font-bold tracking-tight text-slate-100">人生游戏</p>
+            <div className={`min-w-0 shrink-0 ${activeTimer ? "hidden sm:block" : "block"}`}>
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                <p className="text-sm font-bold tracking-tight text-slate-100">人生游戏</p>
                 <span className="hidden rounded-md border border-aqua/25 bg-aqua/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-aqua sm:inline-block">
                   Lv.{characterProgress.level}
                 </span>
               </div>
-              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
-                <span className={`h-1.5 w-1.5 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
+              <div className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-500">
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${syncState === "cloud" ? "bg-emerald-400" : "bg-amber-400"}`} />
                 <span className="sm:hidden">{syncState === "cloud" ? "云同步" : "本地"}</span>
                 <span className="hidden truncate sm:inline">{userEmail || "云端实时同步"}</span>
               </div>
@@ -2968,7 +2968,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => navigateToView("workspace")}
-                className={`ml-1 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums transition hover:brightness-110 ${
+                className={`inline-flex min-w-0 max-w-[11rem] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums transition hover:brightness-110 sm:ml-1 sm:max-w-none ${
                   activeTimer.kind === "entertainment"
                     ? "border-coral/40 bg-coral/15 text-coral"
                     : activeTimer.kind === "neutral"
@@ -2976,9 +2976,9 @@ export default function Home() {
                       : "border-aqua/40 bg-aqua/15 text-aqua"
                 }`}
               >
-                <span className="timer-dot h-2 w-2 rounded-full bg-current" />
-                <span className="max-w-[5.5rem] truncate sm:max-w-[7rem]">{activeTimer.category || "游玩"}</span>
-                <span>{formatElapsed(liveElapsedSeconds)}</span>
+                <span className="timer-dot h-2 w-2 shrink-0 rounded-full bg-current" />
+                <span className="min-w-0 truncate sm:max-w-[7rem]">{activeTimer.category || "游玩"}</span>
+                <span className="shrink-0">{formatElapsed(liveElapsedSeconds)}</span>
               </button>
             )}
           </div>
@@ -3297,7 +3297,7 @@ export default function Home() {
         </div>
       )}
 
-      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[96rem] flex-col gap-3 overflow-x-hidden px-4 pb-8 pt-[4rem] sm:px-6 lg:min-h-0 lg:gap-3 lg:px-7 lg:pb-3 lg:pt-[3.85rem]">
+      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[96rem] flex-col gap-3 overflow-x-hidden px-4 pb-8 pt-[calc(4.6rem+env(safe-area-inset-top))] sm:px-6 lg:min-h-0 lg:gap-3 lg:px-7 lg:pb-3 lg:pt-[3.75rem]">
         {/* ==================== WORKSPACE & CHECKLIST VIEW ==================== */}
         {(activeSection === "workspace" || activeSection === "checklist") && (
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-stretch lg:gap-3">
@@ -3935,7 +3935,7 @@ export default function Home() {
             {/* Right Column (Desktop 7 cols | Mobile Dedicated Tasks Tab): Hero Focus & Bounty Checklist */}
             <section
               id="checklist-section"
-              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card subtle-scroll min-w-0 scroll-mt-24 p-3.5 sm:p-4 lg:col-span-7 lg:max-h-[calc(100dvh-14.2rem)] lg:overflow-y-auto`}
+              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card subtle-scroll min-w-0 scroll-mt-24 p-3.5 sm:p-4 lg:col-span-7 lg:max-h-[calc(100dvh-14.8rem)] lg:overflow-y-auto`}
             >
               {userId && (
                 <LifeChecklist
