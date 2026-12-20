@@ -2940,7 +2940,7 @@ export default function Home() {
 
       {/* Top bar */}
       <header className="safe-top fixed left-0 right-0 top-0 z-50 border-b border-line/70 bg-canvas/85 backdrop-blur-xl">
-        <div className="mx-auto flex w-full max-w-[1640px] items-center justify-between gap-2 px-4 py-1.5 sm:px-6 lg:px-7">
+        <div className="mx-auto flex w-full max-w-[96rem] items-center justify-between gap-2 px-4 py-1.5 sm:px-6 lg:px-7">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -3297,10 +3297,10 @@ export default function Home() {
         </div>
       )}
 
-      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1640px] flex-col gap-3 overflow-x-hidden px-4 pb-8 pt-[4rem] sm:px-6 lg:min-h-0 lg:gap-3 lg:px-7 lg:pb-3 lg:pt-[3.85rem]">
+      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[96rem] flex-col gap-3 overflow-x-hidden px-4 pb-8 pt-[4rem] sm:px-6 lg:min-h-0 lg:gap-3 lg:px-7 lg:pb-3 lg:pt-[3.85rem]">
         {/* ==================== WORKSPACE & CHECKLIST VIEW ==================== */}
         {(activeSection === "workspace" || activeSection === "checklist") && (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start lg:gap-3">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-stretch lg:gap-3">
             {/* Desktop Full 3-Dial Command Deck */}
             <section aria-label="生命密度双翼仪" className="deck-hero-card hidden space-y-2 p-3 sm:px-4 lg:col-span-12 lg:block">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3935,7 +3935,7 @@ export default function Home() {
             {/* Right Column (Desktop 7 cols | Mobile Dedicated Tasks Tab): Hero Focus & Bounty Checklist */}
             <section
               id="checklist-section"
-              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card subtle-scroll min-w-0 scroll-mt-24 p-3.5 sm:p-4 lg:col-span-7 lg:max-h-[calc(100dvh-14.5rem)] lg:overflow-y-auto`}
+              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card subtle-scroll min-w-0 scroll-mt-24 p-3.5 sm:p-4 lg:col-span-7 lg:max-h-[calc(100dvh-14.2rem)] lg:overflow-y-auto`}
             >
               {userId && (
                 <LifeChecklist
