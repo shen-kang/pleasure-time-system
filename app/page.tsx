@@ -2940,7 +2940,7 @@ export default function Home() {
 
       {/* Top bar */}
       <header className="safe-top fixed left-0 right-0 top-0 z-50 border-b border-line/70 bg-canvas/85 backdrop-blur-xl">
-        <div className="mx-auto flex w-full max-w-[1560px] items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-7">
+        <div className="mx-auto flex w-full max-w-[1640px] items-center justify-between gap-2 px-4 py-1.5 sm:px-6 lg:px-7">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -3297,12 +3297,12 @@ export default function Home() {
         </div>
       )}
 
-      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1560px] flex-col gap-3.5 overflow-x-hidden px-4 pb-8 pt-[4.25rem] sm:px-6 lg:min-h-0 lg:gap-3.5 lg:px-7 lg:pb-4 lg:pt-[4.25rem]">
+      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1640px] flex-col gap-3 overflow-x-hidden px-4 pb-8 pt-[4rem] sm:px-6 lg:min-h-0 lg:gap-3 lg:px-7 lg:pb-3 lg:pt-[3.85rem]">
         {/* ==================== WORKSPACE & CHECKLIST VIEW ==================== */}
         {(activeSection === "workspace" || activeSection === "checklist") && (
-          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12 lg:items-start lg:gap-3.5">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-start lg:gap-3">
             {/* Desktop Full 3-Dial Command Deck */}
-            <section aria-label="生命密度双翼仪" className="deck-hero-card hidden space-y-2.5 p-3.5 sm:px-4 lg:col-span-12 lg:block">
+            <section aria-label="生命密度双翼仪" className="deck-hero-card hidden space-y-2 p-3 sm:px-4 lg:col-span-12 lg:block">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                   <div className="flex items-center gap-2">
@@ -3628,7 +3628,7 @@ export default function Home() {
             })()}
 
             {/* Left Column (Desktop 5 cols | Mobile Workspace Tab): Idle Supervision + Unified 3-in-1 Timer Console + Quota */}
-            <div className={`${activeSection === "checklist" ? "hidden lg:flex" : "flex"} min-w-0 flex-col gap-3.5 lg:col-span-5`}>
+            <div className={`${activeSection === "checklist" ? "hidden lg:flex" : "flex"} min-w-0 flex-col gap-3 lg:col-span-5`}>
               {!activeTimer && initialSyncDone && timerSchemaReady && (
                 <div>
                   {idleSupervisionEnabled ? (
@@ -3693,22 +3693,22 @@ export default function Home() {
               )}
 
               {/* Unified 3-in-1 Timer Console */}
-              <section id="timer-section" className="surface-card scroll-mt-24 p-3.5 sm:p-4">
+              <section id="timer-section" className="surface-card scroll-mt-24 p-3 sm:p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
+                  <div className="flex items-center gap-2">
+                    <span className={`flex h-8 w-8 items-center justify-center rounded-xl border ${
                       (activeTimer?.kind ?? timerConsoleTab) === "entertainment"
                         ? "border-coral/30 bg-coral/15 text-coral"
                         : (activeTimer?.kind ?? timerConsoleTab) === "neutral"
                           ? "border-indigo-400/30 bg-indigo-400/15 text-indigo-300"
                           : "border-aqua/30 bg-aqua/15 text-aqua"
                     }`}>
-                      {(activeTimer?.kind ?? timerConsoleTab) === "entertainment" ? <Bike size={19} /> : (activeTimer?.kind ?? timerConsoleTab) === "neutral" ? <Clock3 size={19} /> : <TreePine size={19} />}
+                      {(activeTimer?.kind ?? timerConsoleTab) === "entertainment" ? <Bike size={17} /> : (activeTimer?.kind ?? timerConsoleTab) === "neutral" ? <Clock3 size={17} /> : <TreePine size={17} />}
                     </span>
-                    <div>
-                      <h2 className="text-base font-semibold text-slate-100">计时指挥舱</h2>
+                    <div className="flex items-baseline gap-2">
+                      <h2 className="text-sm font-semibold text-slate-100">计时指挥舱</h2>
                       <p className="text-[11px] text-slate-500">
-                        {activeTimer ? "当前计时运行中" : "选择分类一键开启实时记录"}
+                        {activeTimer ? "运行中" : "一键开启实时记录"}
                       </p>
                     </div>
                   </div>
@@ -3734,11 +3734,11 @@ export default function Home() {
                   )}
                 </div>
 
-                <div className="mt-3">
+                <div className="mt-2.5">
                   {/* Growth Timer Active OR Selected */}
                   {(activeTimer ? activeTimer.kind === "activity" : timerConsoleTab === "activity") && (
                     activeTimer?.kind === "activity" ? (
-                      <div className="timer-running flex flex-col gap-3 rounded-xl border border-aqua/40 bg-aqua/[0.07] p-3.5 sm:p-4">
+                      <div className="timer-running flex flex-col gap-2.5 rounded-xl border border-aqua/40 bg-aqua/[0.07] p-3">
                         <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 text-aqua">
@@ -3802,9 +3802,9 @@ export default function Home() {
 
                   {/* Entertainment Timer Active OR Selected */}
                   {(activeTimer ? activeTimer.kind === "entertainment" : timerConsoleTab === "entertainment") && (
-                    <div className="space-y-3">
+                    <div className="space-y-2.5">
                       {activeTimer?.kind === "entertainment" ? (
-                        <div className="timer-running flex flex-col gap-3 rounded-xl border border-coral/40 bg-coral/[0.07] p-3.5 sm:p-4">
+                        <div className="timer-running flex flex-col gap-2.5 rounded-xl border border-coral/40 bg-coral/[0.07] p-3">
                           <div className="flex items-center justify-between gap-3">
                             <div>
                               <div className="flex flex-wrap items-center gap-2 text-coral">
@@ -3833,7 +3833,7 @@ export default function Home() {
                             <Metric compact label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
                             <Metric compact label="抵消" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
                           </div>
-                          <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-[2.95rem] w-full items-center justify-center gap-2 rounded-xl border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={18} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
+                          <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-[2.65rem] w-full items-center justify-center gap-2 rounded-xl border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={17} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
                         </div>
                       ) : (
                         <>
@@ -3935,7 +3935,7 @@ export default function Home() {
             {/* Right Column (Desktop 7 cols | Mobile Dedicated Tasks Tab): Hero Focus & Bounty Checklist */}
             <section
               id="checklist-section"
-              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card subtle-scroll min-w-0 scroll-mt-24 p-3.5 sm:p-4 lg:col-span-7 lg:max-h-[calc(100dvh-16.5rem)] lg:overflow-y-auto`}
+              className={`${activeSection === "workspace" ? "hidden lg:block" : "block"} surface-card subtle-scroll min-w-0 scroll-mt-24 p-3.5 sm:p-4 lg:col-span-7 lg:max-h-[calc(100dvh-14.5rem)] lg:overflow-y-auto`}
             >
               {userId && (
                 <LifeChecklist
@@ -4432,44 +4432,45 @@ function QuotaPanel({
   onExplain: (explanation: MetricExplanation) => void;
 }) {
   const dailyGoalPreview = goals.find(goal => goal.type === "daily");
+  const nearPeriodicGoals = goals.filter(goal => (goal.type === "rolling7" || goal.type === "rolling30") && goal.targetPoints - goal.currentPoints <= 100);
   const remainingDailyPoints = Math.max(0, DAILY_TARGET - todayPoints);
   const estimatedGrowthMinutes = estimateGrowthMinutes(remainingDailyPoints, estimatedGrowthPointsPerHour);
   return (
-    <section id="time-section" className="surface-card scroll-mt-24 p-3.5 sm:p-4">
-      <div className="mb-2.5 flex items-center gap-2.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-aqua/25 bg-aqua/10 text-aqua"><Gauge size={17} /></div>
-        <h2 className="text-base font-semibold text-slate-100">游玩额度与复利</h2>
+    <section id="time-section" className="surface-card scroll-mt-24 p-3 sm:p-3.5">
+      <div className="mb-2 flex items-center gap-2">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-aqua/25 bg-aqua/10 text-aqua"><Gauge size={15} /></div>
+        <h2 className="text-sm font-semibold text-slate-100">游玩额度与复利</h2>
       </div>
-      <div className="grid w-full grid-cols-2 gap-y-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)] sm:gap-y-0">
+      <div className="grid w-full grid-cols-2 gap-y-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.85fr)] sm:gap-y-0">
         <div className="min-w-0 border-r border-line pr-3 sm:pr-3.5">
-          <div className="flex items-center gap-1.5 text-sm text-slate-400">
-            <Wallet size={14} className="shrink-0 text-aqua" />
+          <div className="flex items-center gap-1 text-xs text-slate-400">
+            <Wallet size={13} className="shrink-0 text-aqua" />
             <p className="whitespace-nowrap">时间余额</p>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "时间余额", formula: "成长获得 + 目标奖励 + 时间利息 − 游玩扣除", details: ["成长和目标奖励进入同一个余额，可以直接用于游玩。", "只有正数余额生息；负数余额不会产生利息。"] }} />
           </div>
-          <div className="mt-2"><QuotaBalanceAmount label="时间余额" minutes={balance} compact /></div>
+          <div className="mt-1.5"><QuotaBalanceAmount label="时间余额" minutes={balance} compact /></div>
         </div>
         <div className="min-w-0 pl-3 sm:border-r sm:border-line sm:px-3.5">
-          <div className="flex items-center gap-1.5 text-sm text-slate-400">
-            <TrendingUp size={14} strokeWidth={2.2} className="shrink-0 text-emerald-400" />
+          <div className="flex items-center gap-1 text-xs text-slate-400">
+            <TrendingUp size={13} strokeWidth={2.2} className="shrink-0 text-emerald-400" />
             <p className="whitespace-nowrap">累计生息</p>
             <span className="whitespace-nowrap text-[11px] text-slate-500">{formatMinutes(timeInterestAnnualRate)}%</span>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "累计生息", formula: "每段正数余额 × 对应年利率，按小时复利累计", details: ["利息从时间利率功能启用时开始，不追溯过去。", "修改利率只影响修改之后的时间，历史利息保持不变。"] }} />
           </div>
-          <div className="mt-2"><QuotaBalanceAmount label="累计生息" minutes={interestEarned} compact secondary showSeconds tone="text-emerald-400" /></div>
-          <div className="mt-1 flex items-center gap-1 text-xs text-slate-500">
+          <div className="mt-1.5"><QuotaBalanceAmount label="累计生息" minutes={interestEarned} compact secondary showSeconds tone="text-emerald-400" /></div>
+          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
             <span className="whitespace-nowrap">今日获息</span>
             <span className="whitespace-nowrap font-semibold tabular-nums text-emerald-400">+{formatPreciseInterest(interestEarnedToday)}</span>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "今日已获利息", formula: "当前累计生息 − 今日0点时的累计生息", details: ["按今天实际发生的余额变化和利率变化逐段计算。", "这是已经获得的真实利息，不是对未来的预测。"] }} />
           </div>
         </div>
-        <div className="col-span-2 flex min-w-0 items-end justify-between border-t border-line pt-2.5 sm:col-span-1 sm:block sm:border-t-0 sm:pl-3.5 sm:pt-0">
-          <div className="flex items-center gap-1 text-sm text-slate-400">
-            <ShieldCheck size={14} className="shrink-0 text-sky-400" />
+        <div className="col-span-2 flex min-w-0 items-end justify-between border-t border-line pt-2 sm:col-span-1 sm:block sm:border-t-0 sm:pl-3.5 sm:pt-0">
+          <div className="flex items-center gap-1 text-xs text-slate-400">
+            <ShieldCheck size={13} className="shrink-0 text-sky-400" />
             <p className="whitespace-nowrap">可支撑天数</p>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "可支撑天数（按近7日游玩）", formula: "当前时间余额 ÷ 近7日平均每日实际扣除", details: ["近7日指截至昨天的7个完整自然日，不包含今天。", "这是静态测算：假设之后不再通过成长或利息增加时间。"] }} />
           </div>
-          <div className="flex h-9 items-end text-right sm:mt-2 sm:text-left">
+          <div className="flex h-8 items-end text-right sm:mt-1.5 sm:text-left">
             <p className="whitespace-nowrap font-semibold tabular-nums text-slate-100" aria-label={quotaSupportDays === null ? "近7日暂无游玩扣除" : `现有总额度可支撑${quotaSupportDays.toFixed(1)}天`}>
               <span className="text-xl sm:text-2xl">{quotaSupportDays === null ? "—" : quotaSupportDays.toLocaleString("zh-CN", { maximumFractionDigits: 1 })}</span>
               {quotaSupportDays !== null && <span className="ml-1 text-xs font-medium text-slate-500">天</span>}
@@ -4477,47 +4478,47 @@ function QuotaPanel({
           </div>
         </div>
       </div>
-      <div className="mt-2.5 rounded-lg border border-line/80 bg-elevated/55 p-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
-          <p className="flex items-center gap-1.5 font-semibold text-slate-300"><Sparkles size={13} className="text-aqua" />今日成长盲盒</p>
-          {todayPoints >= DAILY_TARGET ? (
-            <p className="shrink-0 text-xs font-semibold text-emerald-400">今日目标已完成</p>
-          ) : (
-            <div className="flex shrink-0 items-center gap-1 text-xs font-semibold tabular-nums">
-              <span className="text-aqua">成长空间 {formatMinutes(remainingDailyPoints)} 积分</span>
-              <span className="text-slate-500">·</span>
-              <span className="text-sky-400">约 {formatHoursAndMinutes(estimatedGrowthMinutes)}</span>
-              <MetricInfoButton onOpen={onExplain} explanation={{ title: "成长空间小时数", formula: "距离今日目标的积分 ÷ 设置中的每小时平均积分", details: [`当前按每小时平均 ${formatMinutes(estimatedGrowthPointsPerHour)} 积分估算。`, "每个成长小时获得的积分会随实际评分变化，因此最终所需时间可能不同。"] }} />
+
+      {/* Blind-box goals: side-by-side 2-col on desktop when near periodic goal also appears */}
+      <div className={`mt-2 grid grid-cols-1 gap-2 ${nearPeriodicGoals.length > 0 ? "sm:grid-cols-2" : ""}`}>
+        <div className="flex flex-col justify-between rounded-lg border border-line/80 bg-elevated/55 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+            <p className="flex items-center gap-1 font-semibold text-slate-300"><Sparkles size={12} className="text-aqua" />今日成长盲盒</p>
+            {todayPoints >= DAILY_TARGET ? (
+              <p className="shrink-0 text-[11px] font-semibold text-emerald-400">已达标</p>
+            ) : (
+              <div className="flex shrink-0 items-center gap-1 text-[11px] font-semibold tabular-nums">
+                <span className="text-aqua">差 {formatMinutes(remainingDailyPoints)}分</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-sky-400">约{formatSmartDuration(estimatedGrowthMinutes)}</span>
+                <MetricInfoButton onOpen={onExplain} explanation={{ title: "成长空间小时数", formula: "距离今日目标的积分 ÷ 设置中的每小时平均积分", details: [`当前按每小时平均 ${formatMinutes(estimatedGrowthPointsPerHour)} 积分估算。`, "每个成长小时获得的积分会随实际评分变化，因此最终所需时间可能不同。"] }} />
+              </div>
+            )}
+          </div>
+          {dailyGoalPreview && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+              <p className="text-slate-500"><span className="font-semibold text-slate-100">{todayPoints.toFixed(1)}</span> / {DAILY_TARGET}</p>
+              <p className="flex shrink-0 items-center gap-1 text-slate-500"><Gift size={11} className="text-aqua" /><strong className="font-semibold text-aqua">{formatRewardRange(dailyGoalPreview.minimumEarnedMinutes / 60, dailyGoalPreview.maximumEarnedMinutes / 60)}h</strong></p>
             </div>
           )}
-        </div>
-        {dailyGoalPreview && (
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs tabular-nums">
-            <p className="text-slate-500"><span className="font-semibold text-slate-100">{todayPoints.toFixed(1)}</span> / {DAILY_TARGET} 积分</p>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:justify-end">
-              <p className="flex shrink-0 items-center gap-1 text-slate-500"><Gift size={12} className="text-aqua" /><span>计入余额 <strong className="font-semibold text-aqua">{formatRewardRange(dailyGoalPreview.minimumEarnedMinutes / 60, dailyGoalPreview.maximumEarnedMinutes / 60)} 小时</strong></span></p>
-            </div>
+          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-canvas/70">
+            <div className={`h-full rounded-full transition-[width] ${todayPoints >= DAILY_TARGET ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${Math.min(100, Math.max(0, todayPoints / DAILY_TARGET * 100))}%` }} />
           </div>
-        )}
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-canvas/70">
-          <div className={`h-full rounded-full transition-[width] ${todayPoints >= DAILY_TARGET ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${Math.min(100, Math.max(0, todayPoints / DAILY_TARGET * 100))}%` }} />
         </div>
-      </div>
-      {goals
-        .filter(goal => (goal.type === "rolling7" || goal.type === "rolling30") && goal.targetPoints - goal.currentPoints <= 100)
-        .map(goal => {
+
+        {nearPeriodicGoals.map(goal => {
           const reached = goal.currentPoints >= goal.targetPoints;
           const remaining = Math.max(0, goal.targetPoints - goal.currentPoints);
           const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
           return (
-            <div key={`quota-${goal.type}`} className="mt-2 rounded-lg border border-aqua/20 bg-aqua/[0.045] p-2.5">
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <p className="flex items-center gap-1.5 font-semibold text-slate-300"><Sparkles size={13} className="text-aqua" />{goal.type === "rolling7" ? "七日成长盲盒" : "近1月成长盲盒"}</p>
-                <p className={`shrink-0 text-xs font-semibold tabular-nums ${reached ? "text-emerald-400" : "text-coral"}`}>{reached ? "已达标" : `还差 ${formatMinutes(remaining)} 积分`}</p>
+            <div key={`quota-${goal.type}`} className="flex flex-col justify-between rounded-lg border border-aqua/20 bg-aqua/[0.045] p-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <p className="flex items-center gap-1 font-semibold text-slate-300"><Sparkles size={12} className="text-aqua" />{goal.type === "rolling7" ? "七日成长盲盒" : "近1月成长盲盒"}</p>
+                <p className={`shrink-0 text-[11px] font-semibold tabular-nums ${reached ? "text-emerald-400" : "text-coral"}`}>{reached ? "已达标" : `差 ${formatMinutes(remaining)}分`}</p>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-3 text-xs tabular-nums">
-                <p className="text-slate-500"><span className="font-semibold text-slate-100">{goal.currentPoints.toFixed(1)}</span> / {goal.targetPoints.toLocaleString("zh-CN")} 积分</p>
-                <p className="flex shrink-0 items-center gap-1 text-slate-500"><Gift size={12} className="text-aqua" /><span>计入余额 <strong className="font-semibold text-aqua">{formatRewardRange(goal.minimumEarnedMinutes / 60, goal.maximumEarnedMinutes / 60)} 小时</strong></span></p>
+              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                <p className="text-slate-500"><span className="font-semibold text-slate-100">{goal.currentPoints.toFixed(1)}</span> / {goal.targetPoints.toLocaleString("zh-CN")}</p>
+                <p className="flex shrink-0 items-center gap-1 text-slate-500"><Gift size={11} className="text-aqua" /><strong className="font-semibold text-aqua">{formatRewardRange(goal.minimumEarnedMinutes / 60, goal.maximumEarnedMinutes / 60)}h</strong></p>
               </div>
               <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-canvas/70">
                 <div className={`h-full rounded-full transition-[width] ${reached ? "bg-emerald-400" : "bg-aqua"}`} style={{ width: `${progress}%` }} />
@@ -4525,7 +4526,8 @@ function QuotaPanel({
             </div>
           );
         })}
-      <div className="mt-2.5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line/80 bg-line/80 sm:grid-cols-4">
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line/80 bg-line/80 sm:grid-cols-4">
         <QuotaFlowMetric label="今日成长" minutes={todayFlow.activityEarned} tone="text-aqua" onExplain={onExplain} explanation={{ title: "今日成长", formula: "今天所有成长项目评分后获得时间之和", details: ["不包含中性时间，也不包含目标奖励。"] }} />
         <QuotaFlowMetric label="今日扣除" minutes={-todayFlow.deducted} tone="text-coral" onExplain={onExplain} explanation={{ title: "今日扣除", formula: "今天所有游玩在体验评分后的实际扣除时间之和", details: ["数字显示为负值，表示从额度中扣除。"] }} />
         <QuotaFlowMetric label="今日净增" minutes={todayFlow.net} tone={todayFlow.net >= 0 ? "text-emerald-400" : "text-coral"} onExplain={onExplain} explanation={{ title: "今日净增", formula: "今日成长 − 今日扣除", details: ["用于观察主动收支；目标奖励和利息单独统计。"] }} />
@@ -5067,13 +5069,13 @@ function Metric({ label, value, compact = false }: { label: string; value: strin
 
 function FocusScoreControl({ value, onChange }: { value: number; onChange: (value: number) => void }) {
   return (
-    <div className="rounded-lg border border-line/80 bg-elevated p-4">
-      <div className="mb-2 flex items-center justify-between">
-        <label className="text-sm font-semibold text-slate-300">成长效率</label>
-        <span className="rounded-md bg-aqua/10 px-2.5 py-1 text-xl font-semibold tabular-nums text-aqua">{formatMinutes(value)}</span>
+    <div className="rounded-lg border border-line/80 bg-elevated px-3 py-2.5">
+      <div className="mb-1 flex items-center justify-between">
+        <label className="text-xs font-semibold text-slate-300">成长效率</label>
+        <span className="rounded-md bg-aqua/10 px-2 py-0.5 text-lg font-semibold tabular-nums text-aqua">{formatMinutes(value)}</span>
       </div>
-      <input aria-label="成长效率" className="focus-slider h-10 w-full" style={scoreSliderStyle(value, "aqua")} type="range" min="0" max="10" step="0.5" value={value} onChange={event => onChange(Number(event.target.value))} />
-      <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
+      <input aria-label="成长效率" className="focus-slider h-8 w-full" style={scoreSliderStyle(value, "aqua")} type="range" min="0" max="10" step="0.5" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <div className="flex justify-between text-[10px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
     </div>
   );
 }
@@ -5096,16 +5098,16 @@ function EntertainmentScoreControl({
   const tone = adjustment > 0 ? "text-coral" : adjustment < 0 ? "text-emerald-400" : "text-slate-300";
 
   return (
-    <div className="rounded-lg border border-line/80 bg-elevated p-4">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <div>
-          <label className="text-sm font-semibold text-slate-300">游玩体验</label>
-          <p className={`mt-1 text-xs tabular-nums ${tone}`}>{summary}</p>
+    <div className="rounded-lg border border-line/80 bg-elevated px-3 py-2.5">
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2">
+          <label className="text-xs font-semibold text-slate-300">游玩体验</label>
+          <span className={`text-[11px] tabular-nums ${tone}`}>{summary}</span>
         </div>
-        <span className={`rounded-md bg-coral/10 px-2.5 py-1 text-xl font-semibold tabular-nums ${tone}`}>{formatMinutes(value)}</span>
+        <span className={`rounded-md bg-coral/10 px-2 py-0.5 text-lg font-semibold tabular-nums ${tone}`}>{formatMinutes(value)}</span>
       </div>
-      <input aria-label="游玩体验" className="focus-slider h-10 w-full" style={scoreSliderStyle(value, "coral")} type="range" min="0" max="10" step="0.5" value={value} onChange={event => onChange(Number(event.target.value))} />
-      <div className="flex justify-between text-[11px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
+      <input aria-label="游玩体验" className="focus-slider h-8 w-full" style={scoreSliderStyle(value, "coral")} type="range" min="0" max="10" step="0.5" value={value} onChange={event => onChange(Number(event.target.value))} />
+      <div className="flex justify-between text-[10px] text-slate-600"><span>0</span><span>5</span><span>10</span></div>
     </div>
   );
 }
@@ -5113,12 +5115,12 @@ function EntertainmentScoreControl({
 function QuotaFlowMetric({ label, minutes, tone, explanation, onExplain }: { label: string; minutes: number; tone: string; explanation: MetricExplanation; onExplain: (explanation: MetricExplanation) => void }) {
   const parts = durationParts(minutes);
   return (
-    <div className="min-w-0 bg-canvas/55 px-2 py-3 text-center">
-      <div className="flex h-5 items-center justify-center gap-0.5 text-xs text-slate-500"><span>{label}</span><MetricInfoButton explanation={explanation} onOpen={onExplain} /></div>
-      <p className={`mt-1 whitespace-nowrap font-semibold tabular-nums leading-6 ${tone}`} aria-label={`${label}${formatHoursAndMinutes(minutes, true)}`}>
-        <span className="text-sm">{parts.sign}</span>
-        {parts.hours > 0 && <><span className="text-lg">{parts.hours}</span><span className="text-[9px] font-normal text-slate-600">小时</span></>}
-        <span className={parts.hours > 0 ? "text-sm" : "text-lg"}>{parts.minutes}</span><span className="text-[9px] font-normal text-slate-600">分钟</span>
+    <div className="min-w-0 bg-canvas/55 px-2 py-2 text-center">
+      <div className="flex h-4 items-center justify-center gap-0.5 text-[11px] text-slate-500"><span>{label}</span><MetricInfoButton explanation={explanation} onOpen={onExplain} /></div>
+      <p className={`mt-0.5 whitespace-nowrap font-semibold tabular-nums leading-5 ${tone}`} aria-label={`${label}${formatHoursAndMinutes(minutes, true)}`}>
+        <span className="text-xs">{parts.sign}</span>
+        {parts.hours > 0 && <><span className="text-base">{parts.hours}</span><span className="text-[9px] font-normal text-slate-600">小时</span></>}
+        <span className={parts.hours > 0 ? "text-xs" : "text-base"}>{parts.minutes}</span><span className="text-[9px] font-normal text-slate-600">分钟</span>
       </p>
     </div>
   );
