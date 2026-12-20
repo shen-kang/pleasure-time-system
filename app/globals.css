@@ -61,6 +61,18 @@ html {
   overflow-x: hidden;
 }
 
+@media (min-width: 1280px) {
+  html {
+    font-size: 17px;
+  }
+}
+
+@media (min-width: 1600px) {
+  html {
+    font-size: 18px;
+  }
+}
+
 body {
   min-height: 100%;
   margin: 0;

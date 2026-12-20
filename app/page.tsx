@@ -121,6 +121,24 @@ function halfPointScore(value: unknown, fallback: number) {
   return Math.round(clampNumber(numeric, 0, 10) * 2) / 2;
 }
 function formatMinutes(value: number) { return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 }); }
+function formatHoursOneDecimal(minutes: number, showPositiveSign = false) {
+  const hours = minutes / 60;
+  const rounded = Math.round(hours * 10) / 10;
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  const sign = normalized > 0 && showPositiveSign ? "+" : normalized < 0 ? "-" : "";
+  return `${sign}${Math.abs(normalized).toFixed(1)}h`;
+}
+function formatSmartDuration(minutes: number, showPositiveSign = false) {
+  const abs = Math.abs(minutes);
+  if (abs < 0.05) return "0m";
+  const sign = minutes > 0 ? (showPositiveSign ? "+" : "") : minutes < 0 ? "-" : "";
+  if (abs >= 60) {
+    return `${sign}${(abs / 60).toFixed(1)}h`;
+  }
+  const roundedMin = Math.round(abs);
+  if (roundedMin >= 60) return `${sign}1.0h`;
+  return `${sign}${roundedMin}m`;
+}
 function formatChartHours(value: unknown) {
   const hours = Number(value);
   return Number.isFinite(hours) ? hours.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : "0";
@@ -1274,11 +1292,15 @@ export default function Home() {
     const deducted = spends
       .filter(spend => isSameBusinessDay(spend.created_at, timerNow))
       .reduce((sum, spend) => sum + Number(spend.minutes), 0) + gameCostDeducted;
+    const totalReserved = activityEarned + rewardEarned;
+    const totalNet = totalReserved - deducted;
     return {
       activityEarned,
       rewardEarned,
       deducted,
       net: activityEarned - deducted,
+      totalReserved,
+      totalNet,
     };
   }, [gameLedgerEvents, goalRewards, records, spends, timerNow]);
 
@@ -2918,7 +2940,7 @@ export default function Home() {
 
       {/* Top bar */}
       <header className="safe-top fixed left-0 right-0 top-0 z-50 border-b border-line/70 bg-canvas/85 backdrop-blur-xl">
-        <div className="mx-auto flex w-full max-w-[1280px] items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex w-full max-w-[1620px] items-center justify-between gap-2 px-4 py-2.5 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -3009,7 +3031,7 @@ export default function Home() {
               }`}
             >
               <Wallet size={13} className={totals.balance < 0 ? "text-coral" : "text-aqua"} />
-              <span>{totals.balance >= 0 ? "+" : ""}{formatMinutes(totals.balance)}m</span>
+              <span>{formatHoursOneDecimal(totals.balance, true)}</span>
             </button>
             <button aria-label="刷新数据" title="刷新数据" onClick={() => window.location.reload()} className="icon-button hidden sm:flex">
               <RefreshCw size={16} />
@@ -3275,12 +3297,12 @@ export default function Home() {
         </div>
       )}
 
-      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1280px] flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-[4.5rem] sm:px-6 lg:gap-5 lg:pt-24">
+      <main className="safe-bottom mx-auto flex min-h-screen w-full max-w-[1620px] flex-col gap-4 overflow-x-hidden px-4 pb-10 pt-[4.5rem] sm:px-6 lg:gap-6 lg:px-8 lg:pt-24">
         {/* ==================== WORKSPACE & CHECKLIST VIEW ==================== */}
         {(activeSection === "workspace" || activeSection === "checklist") && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:gap-5">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:gap-6">
             {/* Desktop Full 3-Dial Command Deck */}
-            <section aria-label="生命密度双翼仪" className="deck-hero-card hidden space-y-3 p-4 sm:p-5 lg:col-span-12 lg:block">
+            <section aria-label="生命密度双翼仪" className="deck-hero-card hidden space-y-3.5 p-4 sm:p-5 lg:col-span-12 lg:block">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                   <div className="flex items-center gap-2">
@@ -3293,7 +3315,7 @@ export default function Home() {
                     <div className="h-1.5 w-24 overflow-hidden rounded-full bg-elevated">
                       <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(characterProgress.progressRatio * 100)}%` }} />
                     </div>
-                    <span className="text-[11px] tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
+                    <span className="text-xs tabular-nums text-slate-500">{characterProgress.currentLevelHours}/{characterProgress.nextLevelHours} 有效h</span>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-amber-300">
                     <Flame size={13} />{dailyStreak.currentStreak} 天连胜
@@ -3315,184 +3337,257 @@ export default function Home() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3.5 border-t border-line/60 pt-3.5">
-                {/* Dial 1: Today Life DPS & Rank */}
-                <div className={`flex flex-col justify-between rounded-xl border bg-canvas/45 p-3.5 ${todayLifeDps.rank.border}`}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                        <Gauge size={13} className="text-aqua" />今日 Life DPS
-                      </p>
-                      <div className="mt-1 flex items-baseline gap-1.5">
-                        <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
-                          {todayLifeDps.lifeDps}
-                        </span>
-                        <span className="text-xs font-semibold text-slate-400">/ 10</span>
-                      </div>
-                    </div>
-                    <span className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
-                      {todayLifeDps.rank.label}
-                    </span>
-                  </div>
-                  <div className="mt-3">
-                    <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500">
-                      <span>今日总分 {todayLifeDps.totalLifePoints}（+{todayLifeDps.growthPoints} / +{todayLifeDps.joyPoints}）</span>
-                      <span>{todayRankProgress.nextTarget ? `冲刺 ${todayRankProgress.nextTarget}` : "已登顶"}</span>
-                    </div>
-                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
-                      <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(todayRankProgress.progressRatio * 100)}%` }} />
-                    </div>
-                  </div>
-                </div>
+              {(() => {
+                const battleReserve = Math.max(0, todayQuotaFlow.totalReserved);
+                const battleConsume = Math.max(0, todayQuotaFlow.deducted);
+                const battleTotal = battleReserve + battleConsume;
+                const growthPushPercent = battleTotal > 0 ? (battleReserve / battleTotal) * 100 : 50;
+                const consumePushPercent = battleTotal > 0 ? 100 - growthPushPercent : 50;
+                const netToday = todayQuotaFlow.totalNet;
+                const todayGrowthDurationLabel = formatSmartDuration(todayLifeDps.growthHours * 60);
+                const todayPlayDurationLabel = formatSmartDuration(todayLifeDps.playHours * 60);
 
-                {/* Dial 2: Dual-Wing Balance Bar */}
-                <div className={`flex flex-col justify-between rounded-xl border p-3.5 ${todayLifeDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.06]" : "border-line/80 bg-canvas/45"}`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold text-slate-400">双翼平衡仪 · 周期密度追加</p>
-                    {todayLifeDps.growthDps >= GOAL_DENSITY_TIER2_THRESHOLD ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                        <Sparkles size={10} />日目标满贯 +25%
-                      </span>
-                    ) : todayLifeDps.growthDps >= GOAL_DENSITY_TIER1_THRESHOLD ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-aqua/40 bg-aqua/15 px-2 py-0.5 text-[10px] font-bold text-aqua">
-                        <Sparkles size={10} />高能追加 +18%
-                      </span>
-                    ) : (
-                      <span className="text-[10px] tabular-nums text-slate-500">密度档 6.0 / 7.0</span>
-                    )}
-                  </div>
-                  <div className="mt-2.5 space-y-2">
-                    <div>
-                      <div className="flex items-center justify-between text-xs tabular-nums">
-                        <span className="font-semibold text-aqua">成长翼</span>
-                        <span className="font-bold text-slate-100">{todayLifeDps.growthDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.growthHours}h）</span></span>
-                      </div>
-                      <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-elevated">
-                        <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
-                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-sky-300/80" style={{ left: `${(GOAL_DENSITY_TIER1_THRESHOLD / 10) * 100}%` }} />
-                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/90" style={{ left: `${(GOAL_DENSITY_TIER2_THRESHOLD / 10) * 100}%` }} />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between text-xs tabular-nums">
-                        <span className="font-semibold text-coral">娱乐翼</span>
-                        <span className="font-bold text-slate-100">{todayLifeDps.joyDps} <span className="text-[10px] font-normal text-slate-500">/10（{todayLifeDps.playHours}h）</span></span>
-                      </div>
-                      <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-elevated">
-                        <div className="h-full rounded-full bg-coral transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 10) * 100)}%` }} />
-                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 10) * 100}%` }} />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
-                    {todayLifeDps.synergyActive ? (
-                      <span className="font-semibold text-amber-300">✦ 已点亮今日黄金平衡日（日历金标）</span>
-                    ) : (
-                      <span className="truncate text-slate-500">
-                        成长达 6.0 / 7.0 解锁周期额外 +8% / +15% 追加奖
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Dial 3: Growth-Play Offset Energy Pool */}
-                <div className={`flex flex-col justify-between rounded-xl border p-3.5 ${totals.balance < 0 ? "border-coral/50 bg-coral/[0.08]" : "border-line/80 bg-canvas/45"}`}>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                        <Wallet size={13} className={totals.balance < 0 ? "text-coral" : "text-emerald-400"} />成长-娱乐抵消能量池
-                      </p>
-                      <div className="mt-1 flex items-baseline gap-1.5">
-                        <span className={`text-3xl font-bold tabular-nums leading-none ${totals.balance < 0 ? "text-coral" : "text-slate-100"}`}>
-                          {energyPoolPoints}
+                return (
+                  <div className="grid grid-cols-12 gap-4 border-t border-line/60 pt-4">
+                    {/* Dial 1: Today Life DPS & Rank */}
+                    <div className={`col-span-3 flex flex-col justify-between rounded-xl border bg-canvas/45 p-4 ${todayLifeDps.rank.border}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
+                            <Gauge size={14} className="text-aqua" />今日 Life DPS
+                          </p>
+                          <div className="mt-1.5 flex items-baseline gap-1.5">
+                            <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
+                              {todayLifeDps.lifeDps}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-400">/ 10</span>
+                          </div>
+                        </div>
+                        <span className={`rounded-lg border px-2 py-0.5 text-xs font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
+                          {todayLifeDps.rank.label}
                         </span>
-                        <span className="text-xs font-semibold text-slate-400">成长分</span>
+                      </div>
+                      <div className="mt-3.5">
+                        <div className="flex items-center justify-between text-xs tabular-nums text-slate-500">
+                          <span>今日总分 {todayLifeDps.totalLifePoints}（+{todayLifeDps.growthPoints} / +{todayLifeDps.joyPoints}）</span>
+                          <span>{todayRankProgress.nextTarget ? `冲刺 ${todayRankProgress.nextTarget}` : "已登顶"}</span>
+                        </div>
+                        <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-elevated">
+                          <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.round(todayRankProgress.progressRatio * 100)}%` }} />
+                        </div>
                       </div>
                     </div>
-                    <span className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-line bg-elevated/80 text-slate-200"}`}>
-                      {totals.balance < 0 ? "红债透支" : `≈ ${formatMinutes(totals.balance)}m`}
-                    </span>
+
+                    {/* Dial 2: Growth vs Play Tug-of-War Arena */}
+                    <div className={`col-span-5 flex flex-col justify-between rounded-xl border p-4 ${todayLifeDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.06]" : "border-line/80 bg-canvas/45"}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                          <Flame size={14} className="text-aqua" />今日对抗 · 成长 vs 娱乐
+                        </p>
+                        {todayLifeDps.synergyActive ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                            <Sparkles size={11} />黄金平衡日
+                          </span>
+                        ) : todayLifeDps.growthDps >= GOAL_DENSITY_TIER2_THRESHOLD ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                            <Sparkles size={11} />日目标满贯 +25%
+                          </span>
+                        ) : todayLifeDps.growthDps >= GOAL_DENSITY_TIER1_THRESHOLD ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-aqua/40 bg-aqua/15 px-2 py-0.5 text-[11px] font-bold text-aqua">
+                            <Sparkles size={11} />高能追加 +18%
+                          </span>
+                        ) : (
+                          <span className="text-[11px] tabular-nums text-slate-500">成长 6.0 / 7.0 提档</span>
+                        )}
+                      </div>
+
+                      {/* Two camps: Total duration + Avg DPS */}
+                      <div className="mt-2.5 flex items-end justify-between gap-3 tabular-nums">
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-xs font-bold text-aqua">成长</span>
+                            <span className="text-lg font-bold leading-none text-slate-100">{todayGrowthDurationLabel}</span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-400">
+                            均 DPS <strong className="font-bold text-aqua">{todayLifeDps.growthDps}</strong> <span className="text-slate-500">/10</span>
+                          </p>
+                        </div>
+                        <div className="min-w-0 text-right">
+                          <div className="flex items-baseline justify-end gap-1.5">
+                            <span className="text-lg font-bold leading-none text-slate-100">{todayPlayDurationLabel}</span>
+                            <span className="text-xs font-bold text-coral">娱乐</span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-400">
+                            均 DPS <strong className="font-bold text-coral">{todayLifeDps.joyDps}</strong> <span className="text-slate-500">/10</span>
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Single Tug-of-War Progress Track: Reserve vs Consume */}
+                      <div className="mt-2.5">
+                        <div
+                          className="relative flex h-3 w-full overflow-hidden rounded-full border border-line/70 bg-elevated"
+                          role="img"
+                          aria-label={`今日储备 ${formatSmartDuration(battleReserve)} 对抗 今日消耗 ${formatSmartDuration(battleConsume)}`}
+                        >
+                          <div
+                            className={`h-full transition-[width] duration-300 ${battleTotal > 0 ? "bg-gradient-to-r from-aqua/65 via-aqua to-emerald-300" : "bg-aqua/25"}`}
+                            style={{ width: `${growthPushPercent}%` }}
+                          />
+                          <div
+                            className={`h-full transition-[width] duration-300 ${battleTotal > 0 ? "bg-gradient-to-l from-coral/70 via-coral to-rose-400" : "bg-coral/25"}`}
+                            style={{ width: `${consumePushPercent}%` }}
+                          />
+                          {/* 50% balance center line */}
+                          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/35" />
+                          {/* Clash divider marker */}
+                          {battleTotal > 0 && growthPushPercent > 2 && growthPushPercent < 98 && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-0 w-1 -translate-x-1/2 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.9)]"
+                              style={{ left: `${growthPushPercent}%` }}
+                            />
+                          )}
+                        </div>
+
+                        <div className="mt-2 flex items-center justify-between gap-2 text-xs tabular-nums">
+                          <span className="font-semibold text-aqua">
+                            储备 {battleReserve > 0 ? formatSmartDuration(battleReserve, true) : "0m"}
+                          </span>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-xs font-bold ${
+                              netToday > 0.05
+                                ? "border-emerald-400/35 bg-emerald-400/12 text-emerald-300"
+                                : netToday < -0.05
+                                  ? "border-coral/40 bg-coral/15 text-coral"
+                                  : "border-line bg-elevated text-slate-400"
+                            }`}
+                          >
+                            {netToday > 0.05
+                              ? `今日净挣 ${formatSmartDuration(netToday, true)}`
+                              : netToday < -0.05
+                                ? `今日净耗 ${formatSmartDuration(netToday)}`
+                                : "今日收支平衡 0m"}
+                          </span>
+                          <span className="font-semibold text-coral">
+                            消耗 {battleConsume > 0 ? `-${formatSmartDuration(battleConsume)}` : "0m"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Dial 3: Growth-Play Offset Energy Pool */}
+                    <div className={`col-span-4 flex flex-col justify-between rounded-xl border p-4 ${totals.balance < 0 ? "border-coral/50 bg-coral/[0.08]" : "border-line/80 bg-canvas/45"}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
+                            <Wallet size={14} className={totals.balance < 0 ? "text-coral" : "text-emerald-400"} />成长-娱乐抵消能量池
+                          </p>
+                          <div className="mt-1.5 flex items-baseline gap-1.5">
+                            <span className={`text-3xl font-bold tabular-nums leading-none ${totals.balance < 0 ? "text-coral" : "text-slate-100"}`}>
+                              {energyPoolPoints}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-400">成长分</span>
+                          </div>
+                        </div>
+                        <span className={`rounded-lg border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-line bg-elevated/80 text-slate-200"}`}>
+                          {totals.balance < 0 ? "红债透支" : `≈ ${formatHoursOneDecimal(totals.balance)}`}
+                        </span>
+                      </div>
+                      {totals.balance < 0 ? (
+                        <p className="mt-3 text-xs font-semibold text-coral">
+                          已透支 {formatSmartDuration(Math.abs(totals.balance))}，需专注成长还清赤字！
+                        </p>
+                      ) : (
+                        <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs tabular-nums">
+                          <div className="rounded-lg bg-elevated/70 px-2 py-1.5">
+                            <p className="text-[11px] text-slate-500">极致 10分</p>
+                            <p className="mt-0.5 font-bold text-emerald-400">{playPower.highJoyHours}h</p>
+                          </div>
+                          <div className="rounded-lg bg-elevated/70 px-2 py-1.5">
+                            <p className="text-[11px] text-slate-500">常规 5分</p>
+                            <p className="mt-0.5 font-semibold text-slate-200">{playPower.normalJoyHours}h</p>
+                          </div>
+                          <div className="rounded-lg bg-elevated/70 px-2 py-1.5">
+                            <p className="text-[11px] text-slate-500">刷手机 2分</p>
+                            <p className="mt-0.5 font-bold text-coral">{playPower.junkJoyHours}h</p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  {totals.balance < 0 ? (
-                    <p className="mt-2.5 text-[11px] font-semibold text-coral">
-                      已透支 {formatMinutes(Math.abs(totals.balance))} 分钟，需专注成长还清赤字！
-                    </p>
-                  ) : (
-                    <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center text-[11px] tabular-nums">
-                      <div className="rounded-lg bg-elevated/70 px-1.5 py-1">
-                        <p className="text-[10px] text-slate-500">极致 10分</p>
-                        <p className="font-bold text-emerald-400">{playPower.highJoyHours}h</p>
-                      </div>
-                      <div className="rounded-lg bg-elevated/70 px-1.5 py-1">
-                        <p className="text-[10px] text-slate-500">常规 5分</p>
-                        <p className="font-semibold text-slate-200">{playPower.normalJoyHours}h</p>
-                      </div>
-                      <div className="rounded-lg bg-elevated/70 px-1.5 py-1">
-                        <p className="text-[10px] text-slate-500">刷手机 2分</p>
-                        <p className="font-bold text-coral">{playPower.junkJoyHours}h</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
+                );
+              })()}
             </section>
 
             {/* Mobile Compact Hero Card (Streamlined 1-card summary on mobile Workspace) */}
-            {activeSection === "workspace" && (
-              <section aria-label="今日生命密度摘要" className="deck-hero-card space-y-3 p-4 lg:hidden">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-baseline gap-2">
-                    <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
-                      {todayLifeDps.lifeDps}
-                    </span>
-                    <span className="text-xs text-slate-400">/10</span>
-                    <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
-                      {todayLifeDps.rank.shortLabel}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 tabular-nums text-amber-300">
-                      <Flame size={11} />{dailyStreak.currentStreak}天
-                    </span>
-                    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-aqua/30 bg-aqua/10 text-aqua"}`}>
-                      <Wallet size={11} />{totals.balance >= 0 ? "+" : ""}{formatMinutes(totals.balance)}m
-                    </span>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="rounded-xl bg-canvas/45 px-2.5 py-2">
-                    <div className="flex items-center justify-between text-[11px] tabular-nums">
-                      <span className="font-semibold text-aqua">成长翼</span>
-                      <span className="font-bold text-slate-100">{todayLifeDps.growthDps} /10</span>
+            {activeSection === "workspace" && (() => {
+              const battleReserve = Math.max(0, todayQuotaFlow.totalReserved);
+              const battleConsume = Math.max(0, todayQuotaFlow.deducted);
+              const battleTotal = battleReserve + battleConsume;
+              const growthPushPercent = battleTotal > 0 ? (battleReserve / battleTotal) * 100 : 50;
+              const consumePushPercent = battleTotal > 0 ? 100 - growthPushPercent : 50;
+              const netToday = todayQuotaFlow.totalNet;
+
+              return (
+                <section aria-label="今日生命密度摘要" className="deck-hero-card space-y-3 p-4 lg:hidden">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2">
+                      <span className={`text-3xl font-bold tabular-nums leading-none ${todayLifeDps.rank.tone}`}>
+                        {todayLifeDps.lifeDps}
+                      </span>
+                      <span className="text-xs text-slate-400">/10</span>
+                      <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${todayLifeDps.rank.border} ${todayLifeDps.rank.tone}`}>
+                        {todayLifeDps.rank.shortLabel}
+                      </span>
                     </div>
-                    <div className="relative mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
-                      <div className="h-full rounded-full bg-aqua" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
-                      <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 10) * 100}%` }} />
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 tabular-nums text-amber-300">
+                        <Flame size={11} />{dailyStreak.currentStreak}天
+                      </span>
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 tabular-nums ${totals.balance < 0 ? "border-coral/40 bg-coral/15 text-coral" : "border-aqua/30 bg-aqua/10 text-aqua"}`}>
+                        <Wallet size={11} />{formatHoursOneDecimal(totals.balance, true)}
+                      </span>
                     </div>
                   </div>
-                  <div className="rounded-xl bg-canvas/45 px-2.5 py-2">
-                    <div className="flex items-center justify-between text-[11px] tabular-nums">
-                      <span className="font-semibold text-coral">娱乐翼</span>
-                      <span className="font-bold text-slate-100">{todayLifeDps.joyDps} /10</span>
+
+                  {/* Mobile Compact Tug-of-War */}
+                  <div className="rounded-xl bg-canvas/45 px-3 py-2.5">
+                    <div className="flex items-center justify-between text-xs tabular-nums">
+                      <span className="font-semibold text-aqua">
+                        成长 {formatSmartDuration(todayLifeDps.growthHours * 60)} · {todayLifeDps.growthDps}/10
+                      </span>
+                      <span className="font-semibold text-coral">
+                        {todayLifeDps.joyDps}/10 · {formatSmartDuration(todayLifeDps.playHours * 60)} 娱乐
+                      </span>
                     </div>
-                    <div className="relative mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
-                      <div className="h-full rounded-full bg-coral" style={{ width: `${Math.min(100, (todayLifeDps.joyDps / 10) * 100)}%` }} />
-                      <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_JOY_DPS / 10) * 100}%` }} />
+                    <div className="relative mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-elevated">
+                      <div className={`h-full ${battleTotal > 0 ? "bg-aqua" : "bg-aqua/25"}`} style={{ width: `${growthPushPercent}%` }} />
+                      <div className={`h-full ${battleTotal > 0 ? "bg-coral" : "bg-coral/25"}`} style={{ width: `${consumePushPercent}%` }} />
+                      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/35" />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums">
+                      <span className="text-aqua">储备 {battleReserve > 0 ? formatSmartDuration(battleReserve, true) : "0m"}</span>
+                      <span className={`font-bold ${netToday > 0.05 ? "text-emerald-300" : netToday < -0.05 ? "text-coral" : "text-slate-400"}`}>
+                        {netToday > 0.05 ? `净挣 ${formatSmartDuration(netToday, true)}` : netToday < -0.05 ? `净耗 ${formatSmartDuration(netToday)}` : "平衡 0m"}
+                      </span>
+                      <span className="text-coral">消耗 {battleConsume > 0 ? `-${formatSmartDuration(battleConsume)}` : "0m"}</span>
                     </div>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span className="tabular-nums">
-                    极乐10分 <strong className="text-emerald-400">{playPower.highJoyHours}h</strong> · 刷手机2分 <strong className="text-coral">{playPower.junkJoyHours}h</strong>
-                  </span>
-                  {yesterdayReport.hasAnyActivity && (
-                    <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex items-center gap-1 rounded-lg border border-line bg-elevated px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                      <Trophy size={11} />昨日 {yesterdayReport.grade} 级
-                    </button>
-                  )}
-                </div>
-              </section>
-            )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <span className="tabular-nums">
+                      极乐10分 <strong className="text-emerald-400">{playPower.highJoyHours}h</strong> · 刷手机2分 <strong className="text-coral">{playPower.junkJoyHours}h</strong>
+                    </span>
+                    {yesterdayReport.hasAnyActivity && (
+                      <button type="button" onClick={() => setYesterdayReportModalOpen(true)} className="inline-flex items-center gap-1 rounded-lg border border-line bg-elevated px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                        <Trophy size={11} />昨日 {yesterdayReport.grade} 级
+                      </button>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* Left Column (Desktop 5 cols | Mobile Workspace Tab): Idle Supervision + Unified 3-in-1 Timer Console + Quota */}
             <div className={`${activeSection === "checklist" ? "hidden lg:flex" : "flex"} min-w-0 flex-col gap-4 lg:col-span-5`}>
@@ -3825,7 +3920,7 @@ export default function Home() {
 
         {/* ==================== GAME HALL VIEW ==================== */}
         {activeSection === "hall" && (
-          <div className="mx-auto w-full max-w-[1060px]">
+          <div className="mx-auto w-full max-w-[1400px]">
             <GameHall
               activeTab={gameHallTab}
               onTabChange={setGameHallTab}
@@ -4099,7 +4194,7 @@ export default function Home() {
 
             {/* Data Analytics Dashboard (Desktop Data View | Mobile Review -> Data) */}
             {activeSection === "data" && (
-              <div className="mx-auto w-full max-w-[1080px]">
+              <div className="mx-auto w-full max-w-[1400px]">
                 <Panel id="data-section" className="scroll-mt-24" title="数据洞察看板" icon={<BarChart3 size={20} />}>
                   <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-elevated p-1">
                     {(["week", "month", "year"] as Period[]).map(p => (
@@ -4307,40 +4402,40 @@ function QuotaPanel({
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-aqua/25 bg-aqua/10 text-aqua"><Gauge size={19} /></div>
         <h2 className="text-base font-semibold text-slate-100">游玩额度与复利</h2>
       </div>
-      <div className="grid w-full grid-cols-2 gap-y-3 sm:grid-cols-[minmax(0,1.15fr)_minmax(0,0.9fr)_minmax(0,0.8fr)] sm:gap-y-0">
-        <div className="min-w-0 border-r border-line pr-4 sm:pr-6">
-          <div className="flex h-5 items-center gap-1.5 text-sm text-slate-400">
-            <Wallet size={14} className="text-aqua" />
-            <p>时间余额</p>
+      <div className="grid w-full grid-cols-2 gap-y-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,0.95fr)] sm:gap-y-0">
+        <div className="min-w-0 border-r border-line pr-3 sm:pr-4">
+          <div className="flex items-center gap-1.5 text-sm text-slate-400">
+            <Wallet size={14} className="shrink-0 text-aqua" />
+            <p className="whitespace-nowrap">时间余额</p>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "时间余额", formula: "成长获得 + 目标奖励 + 时间利息 − 游玩扣除", details: ["成长和目标奖励进入同一个余额，可以直接用于游玩。", "只有正数余额生息；负数余额不会产生利息。"] }} />
           </div>
           <div className="mt-2.5"><QuotaBalanceAmount label="时间余额" minutes={balance} compact /></div>
         </div>
-        <div className="min-w-0 pl-4 sm:border-r sm:border-line sm:px-6">
-          <div className="flex h-5 items-center gap-1.5 text-sm text-slate-400">
-            <TrendingUp size={14} strokeWidth={2.2} className="text-emerald-400" />
-            <p>累计生息</p>
-            <span className="whitespace-nowrap text-[10px] text-slate-600">年化 {formatMinutes(timeInterestAnnualRate)}%</span>
+        <div className="min-w-0 pl-3 sm:border-r sm:border-line sm:px-4">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-slate-400">
+            <TrendingUp size={14} strokeWidth={2.2} className="shrink-0 text-emerald-400" />
+            <p className="whitespace-nowrap">累计生息</p>
+            <span className="whitespace-nowrap text-[11px] text-slate-500">年化 {formatMinutes(timeInterestAnnualRate)}%</span>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "累计生息", formula: "每段正数余额 × 对应年利率，按小时复利累计", details: ["利息从时间利率功能启用时开始，不追溯过去。", "修改利率只影响修改之后的时间，历史利息保持不变。"] }} />
           </div>
           <div className="mt-2.5"><QuotaBalanceAmount label="累计生息" minutes={interestEarned} compact secondary showSeconds tone="text-emerald-400" /></div>
-          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500">
-            <span>今日已获利息</span>
-            <span className="font-semibold tabular-nums text-emerald-400">+{formatPreciseInterest(interestEarnedToday)}</span>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500">
+            <span className="whitespace-nowrap">今日已获利息</span>
+            <span className="whitespace-nowrap font-semibold tabular-nums text-emerald-400">+{formatPreciseInterest(interestEarnedToday)}</span>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "今日已获利息", formula: "当前累计生息 − 今日0点时的累计生息", details: ["按今天实际发生的余额变化和利率变化逐段计算。", "这是已经获得的真实利息，不是对未来的预测。"] }} />
           </div>
         </div>
-        <div className="col-span-2 flex min-w-0 items-end justify-between border-t border-line pt-3 sm:col-span-1 sm:block sm:border-t-0 sm:pl-6 sm:pt-0">
-          <div className="flex h-5 items-center gap-1 text-sm text-slate-400">
-            <ShieldCheck size={14} className="text-sky-400" />
+        <div className="col-span-2 flex min-w-0 items-end justify-between border-t border-line pt-3 sm:col-span-1 sm:block sm:border-t-0 sm:pl-4 sm:pt-0">
+          <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm text-slate-400">
+            <ShieldCheck size={14} className="shrink-0 text-sky-400" />
             <p className="whitespace-nowrap">可支撑天数</p>
-            <span className="whitespace-nowrap text-[10px] text-slate-600">按近7日游玩</span>
+            <span className="whitespace-nowrap text-[11px] text-slate-500">近7日</span>
             <MetricInfoButton onOpen={onExplain} explanation={{ title: "可支撑天数", formula: "当前时间余额 ÷ 近7日平均每日实际扣除", details: ["近7日指截至昨天的7个完整自然日，不包含今天。", "这是静态测算：假设之后不再通过成长或利息增加时间。"] }} />
           </div>
           <div className="flex h-10 items-end text-right sm:mt-2.5 sm:text-left">
             <p className="whitespace-nowrap font-semibold tabular-nums text-slate-100" aria-label={quotaSupportDays === null ? "近7日暂无游玩扣除" : `现有总额度可支撑${quotaSupportDays.toFixed(1)}天`}>
               <span className="text-xl sm:text-2xl">{quotaSupportDays === null ? "—" : quotaSupportDays.toLocaleString("zh-CN", { maximumFractionDigits: 1 })}</span>
-              {quotaSupportDays !== null && <span className="ml-1 text-[10px] font-medium text-slate-500">天</span>}
+              {quotaSupportDays !== null && <span className="ml-1 text-xs font-medium text-slate-500">天</span>}
             </p>
           </div>
         </div>
