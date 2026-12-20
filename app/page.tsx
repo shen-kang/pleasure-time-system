@@ -4,6 +4,7 @@ import { parseISO } from "date-fns";
 import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
 import { GameHall, type GameHallTab } from "@/components/game-hall";
+import { TwoFactorSettings } from "@/components/two-factor-settings";
 import { checklistRestoreRows, checklistRewardEventKey, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
 import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -536,17 +537,42 @@ export default function Home() {
   useEffect(() => {
     const client = supabase;
     if (!client) { setAuthLoading(false); return; }
-    client.auth.getSession().then(({ data: { session } }) => {
-      if (!session) { router.replace("/login"); return; }
+    let active = true;
+
+    async function syncAuthorizedSession(session: { user: { id: string; email?: string } } | null) {
+      if (!active) return;
+      if (!session) {
+        setUserId(null);
+        setUserEmail("");
+        setAuthLoading(false);
+        router.replace("/login");
+        return;
+      }
+      const { data: aalData } = await client!.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (!active) return;
+      if (aalData?.nextLevel === "aal2" && aalData.currentLevel !== "aal2") {
+        setUserId(null);
+        setUserEmail("");
+        setAuthLoading(false);
+        router.replace("/login");
+        return;
+      }
       setUserId(session.user.id);
       setUserEmail(session.user.email || "");
       setAuthLoading(false);
+    }
+
+    client.auth.getSession().then(({ data: { session } }) => {
+      void syncAuthorizedSession(session);
     });
     const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
-      if (!session) router.replace("/login"); else { setUserId(session.user.id); setUserEmail(session.user.email || ""); }
+      void syncAuthorizedSession(session);
     });
-    return () => subscription.unsubscribe();
-  }, []);
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [router]);
 
   // ---------- state ----------
   const [categories, setCategories] = useState<UserCategory[]>([]);
@@ -3016,7 +3042,7 @@ export default function Home() {
               <button role="tab" aria-selected={settingsTab === "appearance"} onClick={() => setSettingsTab("appearance")} className={`flex h-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition ${settingsTab === "appearance" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><Sun size={15} />外观</button>
               <button role="tab" aria-selected={settingsTab === "rules"} onClick={() => setSettingsTab("rules")} className={`flex h-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition ${settingsTab === "rules" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><Gauge size={15} />规则</button>
               <button role="tab" aria-selected={settingsTab === "categories"} onClick={() => setSettingsTab("categories")} className={`flex h-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition ${settingsTab === "categories" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><TreePine size={15} />项目</button>
-              <button role="tab" aria-selected={settingsTab === "data"} onClick={() => setSettingsTab("data")} className={`flex h-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition ${settingsTab === "data" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><DatabaseBackup size={15} />数据</button>
+              <button role="tab" aria-selected={settingsTab === "data"} onClick={() => setSettingsTab("data")} className={`flex h-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition ${settingsTab === "data" ? "bg-panel text-aqua shadow-soft" : "text-slate-500"}`}><ShieldCheck size={15} />安全</button>
             </div>
 
             {settingsTab === "appearance" && <>
@@ -3214,6 +3240,7 @@ export default function Home() {
             </>}
 
             {settingsTab === "data" && <>
+              <TwoFactorSettings onToast={showToast} />
               <section>
                 <div className="flex items-center gap-2">
                   <Download size={17} className="text-aqua" />
