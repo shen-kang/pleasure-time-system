@@ -12,7 +12,7 @@ import type {
 } from "@/lib/types";
 
 export const BOSS_REWARD_MINUTES = 40;
-export const ZERO_IDLE_REWARD_MINUTES = 45;
+export const ZERO_IDLE_REWARD_MINUTES = 30;
 export const ZERO_IDLE_MIN_GROWTH_MINUTES = 60;
 
 export type RewardRarityCode = "N" | "R" | "SR" | "SSR" | "UR";

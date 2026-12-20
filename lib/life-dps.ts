@@ -48,8 +48,8 @@ export function spendJoyPoints(
 export function calculateQualityCritChance(score: number): number {
   const safe = Number(score);
   if (!Number.isFinite(safe)) return 0;
-  if (safe >= 9) return 0.18;
-  if (safe >= 6) return 0.08;
+  if (safe >= 8) return 0.18;
+  if (safe >= 6.5) return 0.08;
   return 0;
 }
 

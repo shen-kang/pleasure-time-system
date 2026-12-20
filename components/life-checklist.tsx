@@ -17,7 +17,6 @@ import {
   RefreshCw,
   ShoppingBag,
   Sparkles,
-  Swords,
   Target,
   Trash2,
   Undo2,
@@ -67,8 +66,6 @@ type Props = {
   claimedEventKeys?: Set<string>;
   onStart: (kind: TimerKind, category: string | null) => Promise<boolean>;
   onItemsChange?: (items: ChecklistItem[]) => void;
-  onStartBoss?: (item: ChecklistItem, category: string) => Promise<boolean>;
-  activeBossItemId?: string | null;
   onCompleteItem?: (item: ChecklistItem) => Promise<void> | void;
 };
 
@@ -79,8 +76,6 @@ export function LifeChecklist({
   claimedEventKeys,
   onStart,
   onItemsChange,
-  onStartBoss,
-  activeBossItemId = null,
   onCompleteItem,
 }: Props) {
   const [items, setItems] = useState<ChecklistItem[]>([]);
@@ -271,7 +266,6 @@ export function LifeChecklist({
   }
 
   function row(item: ChecklistItem, deleted = false, index = -1) {
-    const isActiveBoss = Boolean(activeBossItemId && activeBossItemId === item.id && !item.completed_at);
     const itemReward = Math.max(0, Number(item.reward_minutes || 0));
     const rewardClaimed = Boolean(claimedEventKeys?.has(checklistRewardEventKey(item.id)));
     const completed = Boolean(item.completed_at);
@@ -280,11 +274,9 @@ export function LifeChecklist({
       <li
         key={item.id}
         className={`group flex min-w-0 items-start gap-2.5 rounded-xl border px-3 py-2.5 transition ${
-          isActiveBoss
-            ? "border-coral/45 bg-coral/[0.08]"
-            : completed || deleted
-              ? "border-line/50 bg-canvas/30 opacity-80"
-              : "border-line/75 bg-elevated/45 hover:border-aqua/40 hover:bg-elevated/70"
+          completed || deleted
+            ? "border-line/50 bg-canvas/30 opacity-80"
+            : "border-line/75 bg-elevated/45 hover:border-aqua/40 hover:bg-elevated/70"
         }`}
       >
         {deleted ? (
@@ -338,11 +330,6 @@ export function LifeChecklist({
               >
                 {rewardClaimed ? <CheckCircle2 size={11} /> : <Gift size={11} />}
                 {rewardClaimed ? `已赠 +${formatRewardMins(itemReward)}m` : `+${formatRewardMins(itemReward)}m 娱乐`}
-              </span>
-            )}
-            {isActiveBoss && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-coral/40 bg-coral/15 px-2 py-0.5 text-[11px] font-semibold text-coral">
-                <Swords size={11} />Boss 讨伐中
               </span>
             )}
           </div>
@@ -670,7 +657,6 @@ export function LifeChecklist({
           disabled={timerBusy}
           onClose={() => setTiming(null)}
           onStart={onStart}
-          onStartBoss={onStartBoss}
         />
       )}
     </>
@@ -843,20 +829,16 @@ function TimerPicker({
   disabled,
   onClose,
   onStart,
-  onStartBoss,
 }: {
   item: ChecklistItem;
   categories: UserCategory[];
   disabled: boolean;
   onClose: () => void;
   onStart: Props["onStart"];
-  onStartBoss?: Props["onStartBoss"];
 }) {
   const [selection, setSelection] = useState(item.category === "joy" ? "entertainment" : categories[0]?.id || "");
-  const [asBoss, setAsBoss] = useState(item.category === "focus" && Boolean(onStartBoss));
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
-  const canBoss = item.category === "focus" && Boolean(onStartBoss) && selection !== "entertainment" && Boolean(selection);
   const itemReward = Math.max(0, Number(item.reward_minutes || 0));
 
   return (
@@ -878,9 +860,7 @@ function TimerPicker({
           setError("");
           try {
             const category = categories.find(option => option.id === selection);
-            const started = canBoss && asBoss && onStartBoss && category
-              ? await onStartBoss(item, category.name)
-              : await onStart(selection === "entertainment" ? "entertainment" : "activity", category?.name || null);
+            const started = await onStart(selection === "entertainment" ? "entertainment" : "activity", category?.name || null);
             if (started) onClose();
             else setError("未能开始计时，请检查网络、时间余额或当前计时状态");
           } catch {
@@ -898,18 +878,6 @@ function TimerPicker({
             <option value="entertainment">游玩</option>
           </select>
         </label>
-        {item.category === "focus" && onStartBoss && selection !== "entertainment" && (
-          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-coral/35 bg-coral/[0.08] px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2.5 text-coral">
-              <Swords size={16} />
-              <div>
-                <p className="font-semibold">作为 Boss 讨伐</p>
-                <p className="text-[11px] text-slate-400">完成任务额外叠加 +40 分钟宝箱</p>
-              </div>
-            </div>
-            <input type="checkbox" className="h-4 w-4 accent-coral" checked={asBoss} onChange={e => setAsBoss(e.target.checked)} />
-          </label>
-        )}
         {error && <p role="alert" className="text-sm text-coral">{error}</p>}
         <button
           type="submit"
@@ -917,7 +885,7 @@ function TimerPicker({
           className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-aqua text-sm font-bold text-ink disabled:opacity-40"
         >
           <Play size={16} />
-          {starting ? "正在开始…" : disabled ? "已有计时进行中" : canBoss && asBoss ? "发起 Boss 讨伐" : "开始计时"}
+          {starting ? "正在开始…" : disabled ? "已有计时进行中" : "开始计时"}
         </button>
       </form>
     </ChecklistDialog>

@@ -2,7 +2,7 @@ import { parseISO } from "date-fns";
 import { GoalRewardType, TimeInterestRatePeriod } from "@/lib/types";
 import { addBusinessDays, endOfBusinessDay, formatBusinessDate, startOfBusinessDay } from "@/lib/timezone";
 
-type PointRecord = { created_at: string; points: number };
+type PointRecord = { created_at: string; points: number; decimal_hours?: number };
 type MinuteRecord = { created_at: string; minutes: number };
 export type QuotaLedgerEvent = {
   at: string;
@@ -12,6 +12,9 @@ export type QuotaLedgerEvent = {
 const GROWTH_SCORE_POINT_MULTIPLIER = 2;
 export const MAX_TIME_INTEREST_ANNUAL_RATE = 10_000;
 
+export const GOAL_DENSITY_TIER1_THRESHOLD = 6;
+export const GOAL_DENSITY_TIER2_THRESHOLD = 7;
+
 export type GoalDefinition = {
   type: GoalRewardType;
   label: string;
@@ -19,15 +22,51 @@ export type GoalDefinition = {
   days: number;
   targetPoints: number;
   bonusRate: number;
+  densityTier1BonusRate: number;
+  densityTier2BonusRate: number;
 };
 
 export const GOAL_DEFINITIONS: GoalDefinition[] = [
-  { type: "daily", label: "今日目标", shortLabel: "日", days: 1, targetPoints: 75, bonusRate: 0.25 },
-  { type: "rolling7", label: "近7日目标", shortLabel: "7日", days: 7, targetPoints: 504, bonusRate: 0.2 },
-  { type: "rolling30", label: "近30日目标", shortLabel: "30日", days: 30, targetPoints: 2070, bonusRate: 0.15 },
-  { type: "rolling90", label: "近90日目标", shortLabel: "季", days: 90, targetPoints: 5940, bonusRate: 0.125 },
-  { type: "rolling365", label: "近365日目标", shortLabel: "年", days: 365, targetPoints: 22995, bonusRate: 0.1 },
+  { type: "daily", label: "今日目标", shortLabel: "日", days: 1, targetPoints: 75, bonusRate: 0.1, densityTier1BonusRate: 0.08, densityTier2BonusRate: 0.15 },
+  { type: "rolling7", label: "近7日目标", shortLabel: "7日", days: 7, targetPoints: 504, bonusRate: 0.08, densityTier1BonusRate: 0.06, densityTier2BonusRate: 0.12 },
+  { type: "rolling30", label: "近30日目标", shortLabel: "30日", days: 30, targetPoints: 2070, bonusRate: 0.06, densityTier1BonusRate: 0.05, densityTier2BonusRate: 0.1 },
+  { type: "rolling90", label: "近90日目标", shortLabel: "季", days: 90, targetPoints: 5940, bonusRate: 0.04, densityTier1BonusRate: 0.04, densityTier2BonusRate: 0.08 },
+  { type: "rolling365", label: "近365日目标", shortLabel: "年", days: 365, targetPoints: 22995, bonusRate: 0.02, densityTier1BonusRate: 0.03, densityTier2BonusRate: 0.06 },
 ];
+
+export function resolveGoalEffectiveBonusRate(
+  goal: Pick<GoalDefinition, "bonusRate" | "densityTier1BonusRate" | "densityTier2BonusRate">,
+  roundGrowthDps: number,
+): {
+  baseRate: number;
+  densityBonusRate: number;
+  effectiveRate: number;
+  tier: 0 | 1 | 2;
+} {
+  const safeDps = Number.isFinite(roundGrowthDps) ? roundGrowthDps : 0;
+  if (safeDps >= GOAL_DENSITY_TIER2_THRESHOLD) {
+    return {
+      baseRate: goal.bonusRate,
+      densityBonusRate: goal.densityTier2BonusRate,
+      effectiveRate: Number((goal.bonusRate + goal.densityTier2BonusRate).toFixed(4)),
+      tier: 2,
+    };
+  }
+  if (safeDps >= GOAL_DENSITY_TIER1_THRESHOLD) {
+    return {
+      baseRate: goal.bonusRate,
+      densityBonusRate: goal.densityTier1BonusRate,
+      effectiveRate: Number((goal.bonusRate + goal.densityTier1BonusRate).toFixed(4)),
+      tier: 1,
+    };
+  }
+  return {
+    baseRate: goal.bonusRate,
+    densityBonusRate: 0,
+    effectiveRate: goal.bonusRate,
+    tier: 0,
+  };
+}
 
 const MILLISECONDS_PER_INTEREST_YEAR = 365 * 24 * 60 * 60 * 1000;
 
@@ -232,6 +271,8 @@ export function summarizeGoalRoundPoints(
   if (days <= 0) {
     return {
       points: 0,
+      hours: 0,
+      growthDps: 0,
       activeDays: 0,
       averagePointsPerActiveDay: 0,
       includesToday: false,
@@ -248,6 +289,7 @@ export function summarizeGoalRoundPoints(
   const activeDayKeys = new Set<string>();
   const completedActiveDayKeys = new Set<string>();
   let completedPoints = 0;
+  let hours = 0;
   const points = records
     .filter(record => {
       const createdAt = parseISO(record.created_at);
@@ -257,8 +299,10 @@ export function summarizeGoalRoundPoints(
     .reduce((total, record) => {
       const createdAt = parseISO(record.created_at);
       const recordPoints = Number(record.points);
+      const recordHours = Math.max(0, Number(record.decimal_hours) || 0);
       const dateKey = formatBusinessDate(createdAt, "date-key");
       activeDayKeys.add(dateKey);
+      hours += recordHours;
       if (createdAt.getTime() < todayStart.getTime()) {
         completedActiveDayKeys.add(dateKey);
         completedPoints += recordPoints;
@@ -268,8 +312,11 @@ export function summarizeGoalRoundPoints(
 
   const activeDays = activeDayKeys.size;
   const completedActiveDays = completedActiveDayKeys.size;
+  const growthDps = hours > 0 ? Number((points / hours / GROWTH_SCORE_POINT_MULTIPLIER).toFixed(1)) : 0;
   return {
     points,
+    hours: Number(hours.toFixed(4)),
+    growthDps,
     activeDays,
     averagePointsPerActiveDay: activeDays > 0 ? points / activeDays : 0,
     includesToday: activeDayKeys.has(formatBusinessDate(now, "date-key")),

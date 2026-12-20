@@ -50,10 +50,10 @@ function makeSpend(overrides: Partial<EntertainmentSpend> = {}): EntertainmentSp
 }
 
 test("quality crit chance scales with focus score", () => {
-  assert.equal(calculateQualityCritChance(5.5), 0);
-  assert.equal(calculateQualityCritChance(6), 0.08);
-  assert.equal(calculateQualityCritChance(8.5), 0.08);
-  assert.equal(calculateQualityCritChance(9), 0.18);
+  assert.equal(calculateQualityCritChance(6.0), 0);
+  assert.equal(calculateQualityCritChance(6.5), 0.08);
+  assert.equal(calculateQualityCritChance(7.5), 0.08);
+  assert.equal(calculateQualityCritChance(8.0), 0.18);
   assert.equal(calculateQualityCritChance(10), 0.18);
 });
 

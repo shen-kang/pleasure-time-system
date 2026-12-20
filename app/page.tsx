@@ -3,17 +3,17 @@
 import { parseISO } from "date-fns";
 import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
-import { GameHall, type GameHallTab, type SynergyClaimTarget } from "@/components/game-hall";
+import { GameHall, type GameHallTab } from "@/components/game-hall";
 import { checklistRestoreRows, checklistRewardEventKey, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
-import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Grid3X3, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Swords, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X, Zap } from "lucide-react";
+import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Line, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { TooltipProps } from "recharts";
 import { supabase } from "@/lib/supabase";
-import { ActiveBossTarget, ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GameInventory, GameItemKey, GameLedgerEvent, GameWish, GoalReward, GoalRewardType, IdleAutoTrigger, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
-import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, MAX_TIME_INTEREST_ANNUAL_RATE, summarizeGoalRoundPoints } from "@/lib/calculations";
-import { BOSS_REWARD_MINUTES, buildDailyQuests, buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type DailyQuest, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
+import { ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GameLedgerEvent, GoalReward, GoalRewardType, IdleAutoTrigger, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
+import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, GOAL_DENSITY_TIER1_THRESHOLD, GOAL_DENSITY_TIER2_THRESHOLD, MAX_TIME_INTEREST_ANNUAL_RATE, resolveGoalEffectiveBonusRate, summarizeGoalRoundPoints } from "@/lib/calculations";
+import { buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
 import {
   buildActivityDpsRankings,
   buildDailyLifeDpsMap,
@@ -24,12 +24,10 @@ import {
   calculateMonthlySeasonSummary,
   calculatePlayPowerComparison,
   calculateQualityCritChance,
-  calculateSynergyBonus,
   detectNewPersonalRecords,
   spendJoyPoints,
   SYNERGY_MIN_GROWTH_DPS,
   SYNERGY_MIN_JOY_DPS,
-  synergyEventKey,
   type BrokenPersonalRecord,
 } from "@/lib/life-dps";
 import { DEFAULT_IDLE_AUTO_PLAY_SECONDS, evaluateIdleSupervision, formatCountdownSeconds, formatIdleThresholdLabel, MAX_IDLE_AUTO_PLAY_SECONDS, MIN_IDLE_AUTO_PLAY_SECONDS, normalizeIdleThresholdSeconds, resolveIdleSince } from "@/lib/idle-supervision";
@@ -44,9 +42,9 @@ const ROLLING_WEEK_DAYS = 7;
 const ROLLING_MONTH_DAYS = 30;
 const DEFAULT_ESTIMATED_GROWTH_POINTS_PER_HOUR = 12;
 const DEFAULT_TIME_INTEREST_ANNUAL_RATE = 36.5;
-const DEFAULT_REWARD_RATE_MIN = 2;
-const DEFAULT_REWARD_RATE_MAX = 6;
-const DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT = 30;
+const DEFAULT_REWARD_RATE_MIN = 3;
+const DEFAULT_REWARD_RATE_MAX = 7;
+const DEFAULT_ENTERTAINMENT_ADJUSTMENT_PERCENT = 50;
 const DEFAULT_NEUTRAL_CATEGORIES = [
   { name: "睡眠", color: "#6366F1" },
   { name: "饮食", color: "#F59E0B" },
@@ -71,7 +69,6 @@ const idleThresholdSecondsStoragePrefix = "pleasure-idle-threshold-seconds-";
 const idleSinceStoragePrefix = "pleasure-idle-since-";
 const autoPlaySessionStoragePrefix = "pleasure-auto-play-session-";
 const idleTriggerStoragePrefix = "pleasure-idle-triggers-";
-const activeBossStoragePrefix = "pleasure-active-boss-";
 const yesterdayReportSeenStoragePrefix = "pleasure-yesterday-report-seen-";
 const chartTooltipStyle = {
   backgroundColor: "rgb(var(--panel-rgb))",
@@ -458,7 +455,7 @@ function HistoricalDatePicker({
         <CalendarDays size={17} className="shrink-0 text-aqua" />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold tabular-nums">{value ? formatBusinessDate(parseBusinessDateKey(value), "date-slash") : "选择日期"}</span>
         {value && goldenDates?.has(value) && (
-          <span className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300" title="黄金平衡日 ×1.15">
+          <span className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300" title="黄金平衡日（成长 ≥6.0 且娱乐 ≥7.0）">
             ✦ 金日
           </span>
         )}
@@ -519,7 +516,7 @@ function HistoricalDatePicker({
           </div>
           {goldenDates && goldenDates.size > 0 && (
             <p className="mt-2 flex items-center justify-between border-t border-line/70 pt-2 text-[10px] text-amber-300/90">
-              <span>✦ 金标 = 黄金平衡日（×1.15）</span>
+              <span>✦ 金标 = 黄金平衡日（成长 ≥6 · 娱乐 ≥7）</span>
               <span className="tabular-nums text-slate-400">累计 {goldenDates.size} 天</span>
             </p>
           )}
@@ -622,14 +619,10 @@ export default function Home() {
   const [idleSince, setIdleSince] = useState<number | null>(null);
   const [autoStartedPlaySessionId, setAutoStartedPlaySessionId] = useState<string | null>(null);
   const [gameLedgerEvents, setGameLedgerEvents] = useState<GameLedgerEvent[]>([]);
-  const [gameInventory, setGameInventory] = useState<GameInventory | null>(null);
-  const [gameWishes, setGameWishes] = useState<GameWish[]>([]);
   const [idleAutoTriggers, setIdleAutoTriggers] = useState<IdleAutoTrigger[]>([]);
   const [gameSchemaReady, setGameSchemaReady] = useState(true);
   const [gameHallTab, setGameHallTab] = useState<GameHallTab>("dps");
   const [gameBusyKey, setGameBusyKey] = useState<string | null>(null);
-  const [checklistItemsSnapshot, setChecklistItemsSnapshot] = useState<ChecklistItem[]>([]);
-  const [activeBoss, setActiveBoss] = useState<ActiveBossTarget | null>(null);
   const [yesterdayReportModalOpen, setYesterdayReportModalOpen] = useState(false);
   const goalClaimInFlight = useRef(false);
   const revealTimeoutRef = useRef<number | null>(null);
@@ -710,13 +703,11 @@ export default function Home() {
     );
     const storedAutoSession = readLocal<unknown>(autoPlaySessionStoragePrefix + scope, null);
     const storedTriggers = readLocal<IdleAutoTrigger[]>(idleTriggerStoragePrefix + scope, []);
-    const storedBoss = readLocal<ActiveBossTarget | null>(activeBossStoragePrefix + scope, null);
     setIdleSupervisionEnabled(enabled);
     setIdleThresholdSeconds(storedThreshold);
     setIdleThresholdMinutesInput(String(Number((storedThreshold / 60).toFixed(1))));
     setAutoStartedPlaySessionId(typeof storedAutoSession === "string" && storedAutoSession ? storedAutoSession : null);
     setIdleAutoTriggers(Array.isArray(storedTriggers) ? storedTriggers : []);
-    setActiveBoss(storedBoss && typeof storedBoss.checklistItemId === "string" ? storedBoss : null);
     setInitialSyncDone(false);
     setIdleSince(null);
     previousActiveTimerRef.current = null;
@@ -806,7 +797,7 @@ export default function Home() {
      try {
      // The database also runs this independently when every device is asleep.
      await recClient.rpc("sync_active_timer");
-     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { error: categoryKindError }, { data: settingsData, error: settingsError }, { data: adjustmentData, error: adjustmentError }, { data: growthEstimateData, error: growthEstimateError }, { data: interestSettingsData, error: interestSettingsError }, { data: interestHistoryData, error: interestHistoryError }, { data: goalData, error: goalError }, { data: ledgerData, error: ledgerError }, { data: inventoryData, error: inventoryError }, { data: wishesData, error: wishesError }, { data: triggerData, error: triggerError }] = await Promise.all([
+     const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { error: categoryKindError }, { data: settingsData, error: settingsError }, { data: adjustmentData, error: adjustmentError }, { data: growthEstimateData, error: growthEstimateError }, { data: interestSettingsData, error: interestSettingsError }, { data: interestHistoryData, error: interestHistoryError }, { data: goalData, error: goalError }, { data: ledgerData, error: ledgerError }, { data: triggerData, error: triggerError }] = await Promise.all([
        recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("active_timers").select("*").eq("user_id", uid).eq("is_running", true).maybeSingle(),
@@ -819,8 +810,6 @@ export default function Home() {
        recClient.from("time_interest_rate_history").select("*").eq("user_id", uid).order("effective_at", { ascending: true }),
        recClient.from("goal_rewards").select("*").eq("user_id", uid).order("awarded_at", { ascending: false }),
        recClient.from("game_ledger_events").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
-       recClient.from("game_inventory").select("*").eq("user_id", uid).maybeSingle(),
-       recClient.from("game_wishes").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("idle_auto_triggers").select("*").eq("user_id", uid).order("triggered_at", { ascending: false }).limit(200),
      ]);
       if (disposed) return;
@@ -935,7 +924,7 @@ export default function Home() {
       } else {
         setTimeInterestSchemaReady(false);
       }
-      const missingGameTable = [ledgerError, inventoryError, wishesError, triggerError].some(
+      const missingGameTable = [ledgerError, triggerError].some(
         err => err && (["42P01", "PGRST205"].includes(err.code) || err.message.toLowerCase().includes("game_") || err.message.toLowerCase().includes("idle_auto_triggers")),
       );
       if (missingGameTable) {
@@ -943,8 +932,6 @@ export default function Home() {
       } else {
         setGameSchemaReady(true);
         if (ledgerData) setGameLedgerEvents(ledgerData as GameLedgerEvent[]);
-        setGameInventory((inventoryData as GameInventory | null) ?? null);
-        if (wishesData) setGameWishes(wishesData as GameWish[]);
         if (triggerData) {
           setIdleAutoTriggers(triggerData as IdleAutoTrigger[]);
           writeLocal(idleTriggerStoragePrefix + uid, triggerData);
@@ -967,8 +954,6 @@ export default function Home() {
       .on("postgres_changes", { event: "*", schema: "public", table: "time_interest_rate_history", filter: `user_id=eq.${userId}` }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "goal_rewards", filter: `user_id=eq.${userId}` }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "game_ledger_events", filter: `user_id=eq.${userId}` }, load)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_inventory", filter: `user_id=eq.${userId}` }, load)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_wishes", filter: `user_id=eq.${userId}` }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "idle_auto_triggers", filter: `user_id=eq.${userId}` }, load)
       .subscribe();
     const refreshVisible = () => { if (document.visibilityState === "visible") void load(); };
@@ -1149,9 +1134,9 @@ export default function Home() {
       rewardRateMin,
       rewardRateMax,
       activeTimer?.kind === "activity" ? liveElapsedSeconds : 0,
-      Boolean(gameInventory?.lucky_dice_armed),
+      false,
     ),
-    [activeTimer?.kind, gameInventory?.lucky_dice_armed, liveElapsedSeconds, rewardRateMax, rewardRateMin],
+    [activeTimer?.kind, liveElapsedSeconds, rewardRateMax, rewardRateMin],
   );
   const timerPreview = useMemo(() => {
     const result = calculateActivityRewardRange(
@@ -1160,14 +1145,13 @@ export default function Home() {
       flowBoostedRange.effectiveMinimum,
       flowBoostedRange.effectiveMaximum,
     );
-    const multiplier = gameInventory?.double_charge_armed ? 1.25 : 1;
     return {
       decimal: result.decimalHours,
-      points: result.points * multiplier,
-      earnedMinimum: result.minimumEarnedMinutes * multiplier,
-      earnedMaximum: result.maximumEarnedMinutes * multiplier,
+      points: result.points,
+      earnedMinimum: result.minimumEarnedMinutes,
+      earnedMaximum: result.maximumEarnedMinutes,
     };
-  }, [flowBoostedRange.effectiveMaximum, flowBoostedRange.effectiveMinimum, focusScore, gameInventory?.double_charge_armed, liveElapsedSeconds]);
+  }, [flowBoostedRange.effectiveMaximum, flowBoostedRange.effectiveMinimum, focusScore, liveElapsedSeconds]);
 
   const entertainmentTimerPreview = useMemo(() => {
     const charge = calculateEntertainmentCharge(liveElapsedSeconds / 60, entertainmentScore, entertainmentAdjustmentPercent);
@@ -1194,6 +1178,11 @@ export default function Home() {
 
   const goalProgress = useMemo(() => {
     const growthRecords = records.filter(record => record.record_kind !== "neutral");
+    const todaySettledHours = growthRecords
+      .filter(record => isSameBusinessDay(record.created_at, timerNow))
+      .reduce((sum, record) => sum + Math.max(0, Number(record.decimal_hours) || 0), 0);
+    const liveActivityHours = activeTimer?.kind === "activity" ? liveElapsedSeconds / 3600 : 0;
+
     return GOAL_DEFINITIONS.map(goal => {
       const latestReward = goalRewards.find(reward => reward.reward_type === goal.type);
       const dailyClaimed = goal.type === "daily"
@@ -1205,7 +1194,13 @@ export default function Home() {
       const settledPoints = goal.type === "daily"
         ? totals.todayPoints
         : roundSummary!.points;
+      const settledHours = goal.type === "daily"
+        ? todaySettledHours
+        : roundSummary!.hours;
       const currentPoints = settledPoints + liveActivityPoints;
+      const currentHours = settledHours + liveActivityHours;
+      const roundGrowthDps = currentHours > 0 ? Number((currentPoints / currentHours / 2).toFixed(1)) : 0;
+      const densityBonus = resolveGoalEffectiveBonusRate(goal, roundGrowthDps);
       const recordedDays = goal.type === "daily"
         ? 1
         : roundSummary!.activeDays + (liveActivityPoints > 0 && !roundSummary!.includesToday ? 1 : 0);
@@ -1215,10 +1210,14 @@ export default function Home() {
         goal.days,
         recordedDays,
       );
-      const previewBonus = calculateGoalBonusRange(goal.targetPoints, goal.bonusRate, rewardRateMin, rewardRateMax);
+      const previewBonus = calculateGoalBonusRange(goal.targetPoints, densityBonus.effectiveRate, rewardRateMin, rewardRateMax);
       return {
         ...goal,
         currentPoints,
+        roundGrowthDps,
+        densityTier: densityBonus.tier,
+        densityBonusRate: densityBonus.densityBonusRate,
+        effectiveBonusRate: densityBonus.effectiveRate,
         recordedDays,
         currentDailyAverage: recordedDays > 0 ? currentPoints / recordedDays : 0,
         remainingDays: requiredDailyPlan.remainingDays,
@@ -1231,7 +1230,7 @@ export default function Home() {
         maximumEarnedMinutes: previewBonus.maximumEarnedMinutes,
       };
     });
-  }, [goalRewards, liveActivityPoints, records, rewardRateMax, rewardRateMin, timerNow, totals.todayPoints]);
+  }, [activeTimer?.kind, goalRewards, liveActivityPoints, liveElapsedSeconds, records, rewardRateMax, rewardRateMin, timerNow, totals.todayPoints]);
   const todayQuotaFlow = useMemo(() => {
     const activityEarned = records
       .filter(record => record.record_kind !== "neutral" && isSameBusinessDay(record.created_at, timerNow))
@@ -1265,12 +1264,8 @@ export default function Home() {
   const characterProgress = useMemo(() => calculateCharacterProgress(records), [records]);
   const skillTree = useMemo(() => calculateSkillTree(records, categories), [categories, records]);
   const dailyStreak = useMemo(
-    () => calculateDailyStreak(records, gameInventory?.protected_dates || [], DAILY_TARGET, new Date(timerNow)),
-    [gameInventory?.protected_dates, records, timerNow],
-  );
-  const dailyQuests = useMemo(
-    () => buildDailyQuests(userId || "local", todayDateKey, records, idleTriggersToday),
-    [idleTriggersToday, records, todayDateKey, userId],
+    () => calculateDailyStreak(records, [], DAILY_TARGET, new Date(timerNow)),
+    [records, timerNow],
   );
   const todayLifeDps = useMemo(() => {
     const todayRecords = records.filter(r => r.record_kind !== "neutral" && isSameBusinessDay(r.created_at, timerNow));
@@ -1310,11 +1305,6 @@ export default function Home() {
       : todaySpends;
     return calculateLifeDpsSummary(liveRecs, liveSpends);
   }, [activeTimer, entertainmentScore, entertainmentTimerPreview.actualMinutes, entertainmentTimerPreview.chargedMinutes, focusScore, liveElapsedSeconds, records, spends, timerNow, timerPreview.points, userId]);
-  const todayCompletedLifeDps = useMemo(() => {
-    const todayRecords = records.filter(r => r.record_kind !== "neutral" && isSameBusinessDay(r.created_at, timerNow));
-    const todaySpends = spends.filter(s => isSameBusinessDay(s.created_at, timerNow));
-    return calculateLifeDpsSummary(todayRecords, todaySpends);
-  }, [records, spends, timerNow]);
   const yesterdayDateKey = useMemo(
     () => formatBusinessDate(addBusinessDays(startOfBusinessDay(timerNow), -1), "date-key"),
     [timerNow],
@@ -1356,28 +1346,6 @@ export default function Home() {
     () => Number((totals.balance / rewardRateMid).toFixed(1)),
     [rewardRateMid, totals.balance],
   );
-  const todaySynergyBonus = useMemo<SynergyClaimTarget>(() => {
-    const bonus = calculateSynergyBonus(todayCompletedLifeDps, rewardRateMid);
-    return {
-      dateKey: todayDateKey,
-      label: "今日黄金平衡日",
-      summary: todayCompletedLifeDps,
-      bonusPoints: bonus.bonusPoints,
-      bonusMinutes: bonus.bonusMinutes,
-      eventKey: synergyEventKey(todayDateKey),
-    };
-  }, [rewardRateMid, todayCompletedLifeDps, todayDateKey]);
-  const yesterdaySynergyBonus = useMemo<SynergyClaimTarget>(() => {
-    const bonus = calculateSynergyBonus(yesterdayLifeDps, rewardRateMid);
-    return {
-      dateKey: yesterdayDateKey,
-      label: "昨日黄金平衡日",
-      summary: yesterdayLifeDps,
-      bonusPoints: bonus.bonusPoints,
-      bonusMinutes: bonus.bonusMinutes,
-      eventKey: synergyEventKey(yesterdayDateKey),
-    };
-  }, [rewardRateMid, yesterdayDateKey, yesterdayLifeDps]);
   const playPower = useMemo(
     () => calculatePlayPowerComparison(totals.balance, entertainmentAdjustmentPercent),
     [entertainmentAdjustmentPercent, totals.balance],
@@ -1412,21 +1380,9 @@ export default function Home() {
     [gameLedgerEvents, goalRewards, idleAutoTriggers, records, rewardRateMax, rewardRateMin, spends, timeInterestRates, timerNow],
   );
   const pendingGameRewardsCount = useMemo(() => {
-    const questCount = dailyQuests.filter(q => q.completed && !claimedGameEventKeys.has(q.eventKey)).length;
     const zeroIdleReady = yesterdayReport.zeroIdleEligible && !claimedGameEventKeys.has(yesterdayReport.zeroIdleEventKey);
-    const todaySynergyReady = todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey);
-    const yesterdaySynergyReady = yesterdaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(yesterdaySynergyBonus.eventKey);
-    return questCount + (zeroIdleReady ? 1 : 0) + (todaySynergyReady ? 1 : 0) + (yesterdaySynergyReady ? 1 : 0);
-  }, [
-    claimedGameEventKeys,
-    dailyQuests,
-    todaySynergyBonus.bonusMinutes,
-    todaySynergyBonus.eventKey,
-    yesterdayReport.zeroIdleEligible,
-    yesterdayReport.zeroIdleEventKey,
-    yesterdaySynergyBonus.bonusMinutes,
-    yesterdaySynergyBonus.eventKey,
-  ]);
+    return zeroIdleReady ? 1 : 0;
+  }, [claimedGameEventKeys, yesterdayReport.zeroIdleEligible, yesterdayReport.zeroIdleEventKey]);
 
   useEffect(() => {
     if (!initialSyncDone || !yesterdayReport.hasAnyActivity) return;
@@ -1869,11 +1825,6 @@ export default function Home() {
     setTimerNow(Date.now());
     if (result.record) {
       setRecords(current => [result.record!, ...current.filter(row => row.id !== result.record!.id)]);
-      if (result.record.buff_applied) {
-        setGameInventory(current => current
-          ? { ...current, lucky_dice_armed: false, double_charge_armed: false }
-          : current);
-      }
     }
     if (result.spend) setSpends(current => [result.spend!, ...current.filter(row => row.id !== result.spend!.id)]);
     if (result.goal_rewards?.length) setGoalRewards(current => {
@@ -1965,116 +1916,8 @@ export default function Home() {
   async function finishNeutralTimer() { await finishTimer("neutral"); }
   async function finishEntertainmentTimer() { await finishTimer("entertainment"); }
 
-  async function handleBuyItem(itemKey: GameItemKey) {
-    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
-    setGameBusyKey(`buy-${itemKey}`);
-    try {
-      const { data, error } = await supabase.rpc("buy_game_item", { p_item_key: itemKey });
-      if (error) throw error;
-      const payload = data as { inventory: GameInventory; event: GameLedgerEvent };
-      setGameInventory(payload.inventory);
-      setGameLedgerEvents(current => [payload.event, ...current]);
-      showToast(`${payload.event.title} 成功`);
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "购买失败", "error");
-    } finally {
-      setGameBusyKey(null);
-    }
-  }
-
-  async function handleUseItem(itemKey: GameItemKey, targetDate?: string) {
-    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
-    setGameBusyKey(`use-${itemKey}`);
-    try {
-      const { data, error } = await supabase.rpc("use_game_item", {
-        p_item_key: itemKey,
-        p_target_date: targetDate ?? null,
-      });
-      if (error) throw error;
-      const payload = data as { inventory: GameInventory };
-      setGameInventory(payload.inventory);
-      showToast(
-        itemKey === "streak_shield"
-          ? `已消耗 1 个连胜护盾，昨日(${targetDate})连胜已保住`
-          : itemKey === "lucky_dice"
-            ? "幸运骰子已装备：下次成长开奖保底 70% 分位！"
-            : "双倍充能卡已装备：下次成长结算积分 +25%！",
-      );
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "使用失败", "error");
-    } finally {
-      setGameBusyKey(null);
-    }
-  }
-
-  async function handleCreateWish(title: string, costMinutes: number, checklistItemId: string | null = null) {
-    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return false;
-    setGameBusyKey("create-wish");
-    try {
-      const { data, error } = await supabase
-        .from("game_wishes")
-        .insert({
-          user_id: userId,
-          title,
-          cost_minutes: Number(costMinutes.toFixed(2)),
-          checklist_item_id: checklistItemId,
-        })
-        .select("*")
-        .single();
-      if (error) throw error;
-      setGameWishes(current => [data as GameWish, ...current]);
-      showToast(`已上架愿望「${title}」`);
-      return true;
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "上架失败", "error");
-      return false;
-    } finally {
-      setGameBusyKey(null);
-    }
-  }
-
-  async function handleRedeemWish(wish: GameWish) {
-    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
-    if (totals.balance < Number(wish.cost_minutes)) {
-      showToast("当前可用游玩额度不足，无法兑换该愿望", "error");
-      return;
-    }
-    setGameBusyKey(`wish-${wish.id}`);
-    try {
-      const { data, error } = await supabase.rpc("redeem_game_wish", { p_wish_id: wish.id });
-      if (error) throw error;
-      const payload = data as { wish: GameWish; event: GameLedgerEvent };
-      setGameWishes(current => current.map(w => (w.id === payload.wish.id ? payload.wish : w)));
-      setGameLedgerEvents(current => [payload.event, ...current]);
-      if (payload.wish.checklist_item_id) {
-        window.dispatchEvent(new Event("checklist-restored"));
-      }
-      playCue("activity", soundEnabled, "SSR");
-      showToast(`愿望「${wish.title}」兑换成功！`);
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "兑换失败", "error");
-    } finally {
-      setGameBusyKey(null);
-    }
-  }
-
-  async function handleDeleteWish(wishId: string) {
-    if (!supabase || !userId || !gameSchemaReady || gameBusyKey) return;
-    setGameBusyKey(`del-wish-${wishId}`);
-    try {
-      const { error } = await supabase.from("game_wishes").delete().eq("id", wishId).eq("user_id", userId);
-      if (error) throw error;
-      setGameWishes(current => current.filter(w => w.id !== wishId));
-      showToast("已移除愿望");
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : (error as { message?: string })?.message || "删除失败", "error");
-    } finally {
-      setGameBusyKey(null);
-    }
-  }
-
   async function claimGameLedgerReward(
-    eventType: "quest_reward" | "boss_reward" | "zero_idle_reward" | "synergy_reward" | "checklist_reward",
+    eventType: "zero_idle_reward" | "checklist_reward",
     eventKey: string,
     title: string,
     minutes: number,
@@ -2108,12 +1951,6 @@ export default function Home() {
     }
   }
 
-  async function handleClaimQuest(quest: DailyQuest) {
-    await claimGameLedgerReward("quest_reward", quest.eventKey, `悬赏达成：${quest.title}`, quest.rewardMinutes, {
-      quest_id: quest.id,
-    });
-  }
-
   async function handleClaimZeroIdle(report: YesterdayReport) {
     await claimGameLedgerReward(
       "zero_idle_reward",
@@ -2124,117 +1961,22 @@ export default function Home() {
     );
   }
 
-  async function handleClaimSynergy(target: SynergyClaimTarget) {
-    if (target.bonusMinutes <= 0) return;
-    await claimGameLedgerReward(
-      "synergy_reward",
-      target.eventKey,
-      `${target.label} ×1.15（${target.dateKey}）`,
-      target.bonusMinutes,
-      {
-        date_key: target.dateKey,
-        bonus_points: target.bonusPoints,
-        growth_dps: target.summary.growthDps,
-        joy_dps: target.summary.joyDps,
-        life_dps: target.summary.lifeDps,
-      },
-    );
-  }
-
-  async function handleStartBoss(item: ChecklistItem, category: string) {
-    const started = Boolean(await startTimer("activity", category, true));
-    if (!started) return false;
-    const target: ActiveBossTarget = {
-      checklistItemId: item.id,
-      title: item.title,
-      category,
-      startedAt: new Date().toISOString(),
-    };
-    setActiveBoss(target);
-    writeLocal(activeBossStoragePrefix + (userId || "local"), target);
-    scrollToSection("timer-section");
-    showToast(`⚔️ Boss 战开启：${item.title}`);
-    return true;
-  }
-
-  async function handleCompleteBoss(item: ChecklistItem) {
-    const scope = userId || "local";
-    setActiveBoss(null);
-    if (typeof window !== "undefined") window.localStorage.removeItem(activeBossStoragePrefix + scope);
+  async function handleChecklistItemCompleted(item: ChecklistItem) {
+    const rewardMins = Math.max(0, Number(item.reward_minutes || 0));
+    if (rewardMins <= 0) return;
+    const evKey = checklistRewardEventKey(item.id);
+    if (claimedGameEventKeys.has(evKey)) return;
     if (!gameSchemaReady) {
-      showToast(`⚔️ 斩杀 Boss「${item.title}」！（升级数据库后可自动发放 +${BOSS_REWARD_MINUTES} 分钟宝箱）`);
+      showToast(`🎁 完成「${item.title}」（升级数据库后将自动入账 +${formatMinutes(rewardMins)} 分钟娱乐时间）`);
       return;
     }
     await claimGameLedgerReward(
-      "boss_reward",
-      `boss-${item.id}`,
-      `讨伐 Boss：${item.title}`,
-      BOSS_REWARD_MINUTES,
-      { checklist_item_id: item.id },
+      "checklist_reward",
+      evKey,
+      `完成任务：${item.title}`,
+      rewardMins,
+      { checklist_item_id: item.id, category: item.category },
     );
-  }
-
-  async function handleChecklistItemCompleted(item: ChecklistItem) {
-    const isBoss = Boolean(activeBoss && activeBoss.checklistItemId === item.id);
-    const rewardMins = Math.max(0, Number(item.reward_minutes || 0));
-    if (rewardMins > 0) {
-      const evKey = checklistRewardEventKey(item.id);
-      if (!claimedGameEventKeys.has(evKey)) {
-        if (!gameSchemaReady) {
-          showToast(`🎁 完成「${item.title}」（升级数据库后将自动入账 +${formatMinutes(rewardMins)} 分钟娱乐时间）`);
-        } else {
-          await claimGameLedgerReward(
-            "checklist_reward",
-            evKey,
-            `完成任务：${item.title}`,
-            rewardMins,
-            { checklist_item_id: item.id, category: item.category },
-          );
-        }
-      }
-    }
-    if (isBoss) {
-      await handleCompleteBoss(item);
-    }
-  }
-
-  async function slayBossAndFinishTimer() {
-    if (!activeBoss || !supabase || !userId) return;
-    const target = activeBoss;
-    const matchedItem = checklistItemsSnapshot.find(row => row.id === target.checklistItemId);
-    const nowIso = new Date().toISOString();
-    const { error } = await supabase
-      .from("life_checklist_items")
-      .update({ completed_at: nowIso })
-      .eq("id", target.checklistItemId)
-      .eq("user_id", userId);
-    if (!error) {
-      window.dispatchEvent(new Event("checklist-restored"));
-    }
-    setActiveBoss(null);
-    if (typeof window !== "undefined") window.localStorage.removeItem(activeBossStoragePrefix + userId);
-    if (gameSchemaReady) {
-      const taskReward = Math.max(0, Number(matchedItem?.reward_minutes || 0));
-      if (taskReward > 0 && !claimedGameEventKeys.has(checklistRewardEventKey(target.checklistItemId))) {
-        await claimGameLedgerReward(
-          "checklist_reward",
-          checklistRewardEventKey(target.checklistItemId),
-          `完成任务：${target.title}`,
-          taskReward,
-          { checklist_item_id: target.checklistItemId, category: matchedItem?.category || "focus" },
-        );
-      }
-      await claimGameLedgerReward(
-        "boss_reward",
-        `boss-${target.checklistItemId}`,
-        `讨伐 Boss：${target.title}`,
-        BOSS_REWARD_MINUTES,
-        { checklist_item_id: target.checklistItemId },
-      );
-    }
-    if (activeTimer?.kind === "activity") {
-      await finishActivityTimer();
-    }
   }
 
   function handleIdleSupervisionToggle(nextEnabled: boolean) {
@@ -2836,15 +2578,6 @@ export default function Home() {
     if (activeTimer) setTimerConsoleTab(activeTimer.kind);
   }, [activeTimer]);
 
-  useEffect(() => {
-    if (!userId || !supabase) return;
-    let cancelled = false;
-    void fetchChecklistItems(supabase, userId)
-      .then(rows => { if (!cancelled) setChecklistItemsSnapshot(rows); })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [userId]);
-
   function navigateToView(view: NavigationSection, options?: { mobileSubTab?: "timeline" | "data" | "goals"; scrollTop?: boolean }) {
     const isDesktop = typeof window !== "undefined" && window.innerWidth >= 1024;
     const resolvedView: NavigationSection = isDesktop && view === "checklist" ? "workspace" : view;
@@ -3097,16 +2830,6 @@ export default function Home() {
                   className="h-11 flex-1 rounded-lg bg-emerald-400 px-3 text-xs font-bold text-ink"
                 >
                   领 +{ZERO_IDLE_REWARD_MINUTES}m 掌控奖
-                </button>
-              )}
-              {yesterdaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(yesterdaySynergyBonus.eventKey) && gameSchemaReady && (
-                <button
-                  type="button"
-                  disabled={gameBusyKey !== null}
-                  onClick={() => { void handleClaimSynergy(yesterdaySynergyBonus); setYesterdayReportModalOpen(false); }}
-                  className="h-11 flex-1 rounded-lg bg-amber-400 px-3 text-xs font-bold text-ink"
-                >
-                  领 +{yesterdaySynergyBonus.bonusMinutes}m 黄金平衡奖
                 </button>
               )}
               <button
@@ -3551,16 +3274,6 @@ export default function Home() {
                   <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${idleTriggersToday === 0 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : "border-coral/30 bg-coral/10 text-coral"}`}>
                     <ShieldCheck size={13} />{idleTriggersToday === 0 ? "今日零闲置" : `自动游玩 ${idleTriggersToday} 次`}
                   </span>
-                  {gameInventory?.lucky_dice_armed && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                      <Dices size={12} />幸运骰子就绪
-                    </span>
-                  )}
-                  {gameInventory?.double_charge_armed && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-300">
-                      <Zap size={12} />双倍充能 +25%
-                    </span>
-                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {yesterdayReport.hasAnyActivity && (
@@ -3568,7 +3281,7 @@ export default function Home() {
                       <Trophy size={13} />昨日 {yesterdayReport.grade} 级
                     </button>
                   )}
-                  <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "quests" : "dps"); navigateToView("hall"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-xl border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
+                  <button type="button" onClick={() => { setGameHallTab(pendingGameRewardsCount > 0 ? "report" : "dps"); navigateToView("hall"); }} className="relative inline-flex h-8 items-center gap-1.5 rounded-xl border border-aqua/30 bg-aqua/10 px-3 text-xs font-semibold text-aqua transition hover:bg-aqua hover:text-ink">
                     <Gamepad2 size={14} />游戏大厅
                     {pendingGameRewardsCount > 0 && <span className="rounded-full bg-coral px-1.5 py-0.2 text-[10px] font-bold text-white">{pendingGameRewardsCount}</span>}
                   </button>
@@ -3608,13 +3321,17 @@ export default function Home() {
                 {/* Dial 2: Dual-Wing Balance Bar */}
                 <div className={`flex flex-col justify-between rounded-xl border p-3.5 ${todayLifeDps.synergyActive ? "border-amber-400/45 bg-amber-400/[0.06]" : "border-line/80 bg-canvas/45"}`}>
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold text-slate-400">双翼平衡仪 · 黄金共振</p>
-                    {todayLifeDps.synergyActive ? (
+                    <p className="text-[11px] font-semibold text-slate-400">双翼平衡仪 · 周期密度追加</p>
+                    {todayLifeDps.growthDps >= GOAL_DENSITY_TIER2_THRESHOLD ? (
                       <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                        <Sparkles size={10} />黄金平衡 ×1.15
+                        <Sparkles size={10} />日目标满贯 +25%
+                      </span>
+                    ) : todayLifeDps.growthDps >= GOAL_DENSITY_TIER1_THRESHOLD ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-aqua/40 bg-aqua/15 px-2 py-0.5 text-[10px] font-bold text-aqua">
+                        <Sparkles size={10} />高能追加 +18%
                       </span>
                     ) : (
-                      <span className="text-[10px] tabular-nums text-slate-500">门槛 6.0 / 7.0</span>
+                      <span className="text-[10px] tabular-nums text-slate-500">密度档 6.0 / 7.0</span>
                     )}
                   </div>
                   <div className="mt-2.5 space-y-2">
@@ -3625,7 +3342,8 @@ export default function Home() {
                       </div>
                       <div className="relative mt-1 h-1.5 overflow-hidden rounded-full bg-elevated">
                         <div className="h-full rounded-full bg-aqua transition-[width]" style={{ width: `${Math.min(100, (todayLifeDps.growthDps / 10) * 100)}%` }} />
-                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/80" style={{ left: `${(SYNERGY_MIN_GROWTH_DPS / 10) * 100}%` }} />
+                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-sky-300/80" style={{ left: `${(GOAL_DENSITY_TIER1_THRESHOLD / 10) * 100}%` }} />
+                        <span aria-hidden="true" className="absolute top-0 h-full w-0.5 bg-amber-300/90" style={{ left: `${(GOAL_DENSITY_TIER2_THRESHOLD / 10) * 100}%` }} />
                       </div>
                     </div>
                     <div>
@@ -3640,23 +3358,11 @@ export default function Home() {
                     </div>
                   </div>
                   <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
-                    {todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey) && gameSchemaReady ? (
-                      <button
-                        type="button"
-                        disabled={gameBusyKey !== null}
-                        onClick={() => void handleClaimSynergy(todaySynergyBonus)}
-                        className="flex h-7 w-full items-center justify-center gap-1 rounded-lg bg-amber-400 px-2 text-xs font-bold text-ink transition hover:brightness-105 disabled:opacity-50"
-                      >
-                        <Sparkles size={12} />
-                        {gameBusyKey === todaySynergyBonus.eventKey ? "入账中..." : `领取今日黄金平衡奖 +${todaySynergyBonus.bonusMinutes} 分钟`}
-                      </button>
-                    ) : claimedGameEventKeys.has(todaySynergyBonus.eventKey) ? (
-                      <span className="font-semibold text-amber-300">✓ 今日黄金平衡 ×1.15 奖励已入账</span>
+                    {todayLifeDps.synergyActive ? (
+                      <span className="font-semibold text-amber-300">✦ 已点亮今日黄金平衡日（日历金标）</span>
                     ) : (
                       <span className="truncate text-slate-500">
-                        {todayLifeDps.synergyActive
-                          ? "结算当前计时后即可领取 ×1.15 实质加奖"
-                          : "成长 ≥6.0（满30m）且娱乐 ≥7.0（满15m）点亮金日"}
+                        成长达 6.0 / 7.0 解锁周期额外 +8% / +15% 追加奖
                       </span>
                     )}
                   </div>
@@ -3758,16 +3464,6 @@ export default function Home() {
                     </button>
                   )}
                 </div>
-                {todaySynergyBonus.bonusMinutes > 0 && !claimedGameEventKeys.has(todaySynergyBonus.eventKey) && gameSchemaReady && (
-                  <button
-                    type="button"
-                    disabled={gameBusyKey !== null}
-                    onClick={() => void handleClaimSynergy(todaySynergyBonus)}
-                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-400 text-xs font-bold text-ink"
-                  >
-                    <Sparkles size={13} />领取今日黄金平衡奖 +{todaySynergyBonus.bonusMinutes} 分钟
-                  </button>
-                )}
               </section>
             )}
 
@@ -3896,25 +3592,6 @@ export default function Home() {
                             <p className="mt-1 text-xs tabular-nums text-slate-500">{formatMinutes(liveElapsedSeconds / 60)} 分钟</p>
                           </div>
                         </div>
-                        {(gameInventory?.lucky_dice_armed || gameInventory?.double_charge_armed || activeBoss) && (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                            {gameInventory?.lucky_dice_armed && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-amber-300">
-                                <Dices size={12} />幸运骰子 · 保底70%分位
-                              </span>
-                            )}
-                            {gameInventory?.double_charge_armed && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-400/15 px-2.5 py-0.5 text-fuchsia-300">
-                                <Zap size={12} />双倍充能 · 积分+25%
-                              </span>
-                            )}
-                            {activeBoss && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-coral/35 bg-coral/15 px-2.5 py-0.5 text-coral">
-                                <Swords size={12} />Boss：{activeBoss.title}
-                              </span>
-                            )}
-                          </div>
-                        )}
                         <div className="rounded-xl border border-aqua/25 bg-canvas/50 px-3 py-2.5 text-xs">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-aqua">
@@ -3928,7 +3605,7 @@ export default function Home() {
                             </span>
                           </div>
                           <div className="mt-1.5 flex items-center justify-between border-t border-line/50 pt-1.5 text-[11px]">
-                            <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{(focusScore * (gameInventory?.double_charge_armed ? 1.25 : 1)).toFixed(1)} /10</strong></span>
+                            <span className="tabular-nums text-slate-400">实时产出密度 <strong className="text-aqua">{focusScore.toFixed(1)} /10</strong></span>
                             <span className={`font-semibold tabular-nums ${liveQualityCritChance >= 0.18 ? "text-amber-300" : liveQualityCritChance > 0 ? "text-aqua" : "text-slate-500"}`}>
                               UR暴击率 {Math.round(liveQualityCritChance * 100)}%
                             </span>
@@ -3940,20 +3617,9 @@ export default function Home() {
                           <Metric label="积分" value={timerPreview.points.toFixed(1)} />
                           <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
                         </div>
-                        {activeBoss ? (
-                          <div className="grid grid-cols-2 gap-2">
-                            <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                              <Gift size={18} />{timerAction === "finishing" ? "开奖中..." : "仅开奖"}
-                            </button>
-                            <button disabled={timerAction !== null || gameBusyKey !== null} onClick={() => void slayBossAndFinishTimer()} className="flex h-[3.35rem] items-center justify-center gap-1.5 rounded-xl border border-coral/40 bg-coral font-bold text-white transition hover:brightness-110 active:scale-[0.985] disabled:opacity-55">
-                              <Swords size={18} />斩杀 Boss 并开奖
-                            </button>
-                          </div>
-                        ) : (
-                          <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
-                            <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
-                          </button>
-                        )}
+                        <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
+                          <Gift size={19} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
+                        </button>
                       </div>
                     ) : growthCategories.length === 0 ? (
                       <button onClick={() => setShowCatModal(true)} className="flex h-16 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-elevated text-sm font-semibold text-slate-400 transition hover:border-aqua hover:text-aqua"><Plus size={18} />添加成长项目</button>
@@ -4118,9 +3784,6 @@ export default function Home() {
                   categories={growthCategories}
                   timerBusy={Boolean(activeTimer || timerAction || saving)}
                   claimedEventKeys={claimedGameEventKeys}
-                  onItemsChange={setChecklistItemsSnapshot}
-                  onStartBoss={handleStartBoss}
-                  activeBossItemId={activeBoss?.checklistItemId ?? null}
                   onCompleteItem={item => handleChecklistItemCompleted(item)}
                   onStart={async (kind, category) => {
                     const started = Boolean(await startTimer(kind, category, false));
@@ -4144,33 +3807,18 @@ export default function Home() {
               character={characterProgress}
               skills={skillTree}
               streak={dailyStreak}
-              quests={dailyQuests}
               claimedEventKeys={claimedGameEventKeys}
-              inventory={gameInventory}
-              wishes={gameWishes}
               gameLedgerEvents={gameLedgerEvents}
-              checklistItems={checklistItemsSnapshot}
               yesterdayReport={yesterdayReport}
               yesterdayLifeDps={yesterdayLifeDps}
               monthlySeason={monthlySeason}
               pastMonthlySeasons={pastMonthlySeasons}
-              todaySynergyBonus={todaySynergyBonus}
-              yesterdaySynergyBonus={yesterdaySynergyBonus}
               personalRecords={personalRecords}
               growthLeaderboard={dpsRankings.growthLeaderboard}
               joyLeaderboard={dpsRankings.joyLeaderboard}
               idleTriggersToday={idleTriggersToday}
-              activeBoss={activeBoss}
               busyKey={gameBusyKey}
-              onBuyItem={handleBuyItem}
-              onUseItem={handleUseItem}
-              onCreateWish={handleCreateWish}
-              onRedeemWish={handleRedeemWish}
-              onDeleteWish={handleDeleteWish}
-              onClaimQuest={handleClaimQuest}
               onClaimZeroIdle={handleClaimZeroIdle}
-              onClaimSynergy={handleClaimSynergy}
-              onScrollToChecklist={() => navigateToView("checklist")}
             />
           </div>
         )}
@@ -4305,7 +3953,7 @@ export default function Home() {
                               </span>
                               {dayDps.synergyActive && (
                                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                                  <Sparkles size={11} />✦ 黄金平衡日 ×1.15
+                                  <Sparkles size={11} />✦ 黄金平衡日
                                 </span>
                               )}
                             </div>
@@ -4334,7 +3982,10 @@ export default function Home() {
               </div>
 
               <div className={`${mobileReviewTab === "goals" ? "block" : "hidden lg:block"} min-w-0`}>
-                <Panel title="目标奖励" icon={<Gift size={20} />}>
+                <Panel title="周期双维目标奖励" icon={<Gift size={20} />}>
+                  <p className="-mt-1 rounded-xl border border-aqua/25 bg-aqua/[0.06] px-3 py-2 text-xs leading-5 text-slate-300">
+                    达成周期积分拿基础体量奖；若本轮成长密度达 <strong className="text-aqua">≥{GOAL_DENSITY_TIER1_THRESHOLD}.0</strong> 或 <strong className="text-amber-300">≥{GOAL_DENSITY_TIER2_THRESHOLD}.0</strong>，结算时自动叠加高额密度追加奖！
+                  </p>
                   <div className="divide-y divide-line/70">
                     {goalProgress.map((goal, index) => {
                       const progress = Math.min(100, Math.max(0, goal.currentPoints / goal.targetPoints * 100));
@@ -4344,12 +3995,31 @@ export default function Home() {
                         <div key={goal.type} className={`${index >= 2 && !showLongGoals ? "hidden sm:block" : ""} py-4 first:pt-0 last:pb-0`}>
                           <div className="flex items-start justify-between gap-3">
                             <div className="flex min-w-0 items-center gap-3">
-                              <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border text-xs font-bold ${goal.dailyClaimed ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{goal.dailyClaimed ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
+                              <span className={`flex h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border text-xs font-bold ${goal.dailyClaimed ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400" : goal.densityTier === 2 ? "border-amber-400/40 bg-amber-400/15 text-amber-300" : "border-aqua/25 bg-aqua/10 text-aqua"}`}>{goal.dailyClaimed ? <CheckCircle2 size={18} /> : goal.shortLabel}</span>
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                                   <p className="font-semibold text-slate-100">{goal.label}</p>
-                                  <span className="text-xs font-semibold text-slate-500">奖励 {Number((goal.bonusRate * 100).toFixed(1))}%</span>
+                                  <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                                    goal.densityTier === 2
+                                      ? "bg-amber-400/20 text-amber-300"
+                                      : goal.densityTier === 1
+                                        ? "bg-aqua/20 text-aqua"
+                                        : "bg-elevated text-slate-400"
+                                  }`}>
+                                    合计 +{Number((goal.effectiveBonusRate * 100).toFixed(1))}%
+                                  </span>
                                 </div>
+                                <p className="mt-1 text-[11px] tabular-nums text-slate-400">
+                                  体量 +{Number((goal.bonusRate * 100).toFixed(1))}% · 本轮密度{" "}
+                                  <strong className={goal.densityTier === 2 ? "text-amber-300" : goal.densityTier === 1 ? "text-aqua" : "text-slate-300"}>
+                                    {goal.roundGrowthDps} /10
+                                  </strong>
+                                  {goal.densityTier === 2
+                                    ? `（≥7.0 追加 +${Number((goal.densityTier2BonusRate * 100).toFixed(1))}%）`
+                                    : goal.densityTier === 1
+                                      ? `（≥6.0 追加 +${Number((goal.densityTier1BonusRate * 100).toFixed(1))}%）`
+                                      : `（达 6.0/7.0 追加 +${Number((goal.densityTier1BonusRate * 100).toFixed(1))}%/+${Number((goal.densityTier2BonusRate * 100).toFixed(1))}%）`}
+                                </p>
                                 <p className="mt-1 text-xs tabular-nums text-slate-500">{goal.currentPoints.toFixed(1)} / {goal.targetPoints.toLocaleString("zh-CN")} {goal.type === "daily" ? "今日积分" : "本轮积分"}</p>
                                 {goal.type !== "daily" && (
                                   <>

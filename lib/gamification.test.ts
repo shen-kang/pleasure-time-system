@@ -192,5 +192,5 @@ test("yesterday report grades performance S/A/B/C and validates zero-idle eligib
   assert.equal(report.critCount, 1);
   assert.equal(report.zeroIdleEligible, true);
   assert.equal(BOSS_REWARD_MINUTES, 40);
-  assert.equal(ZERO_IDLE_REWARD_MINUTES, 45);
+  assert.equal(ZERO_IDLE_REWARD_MINUTES, 30);
 });

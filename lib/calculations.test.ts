@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonus, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateNetMinutes, calculateQuotaBalances, calculateQuotaSupportDays, calculateRollingEntertainmentAverageHours, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, normalizeRewardRange, sumGoalRoundPoints, sumRollingPoints, summarizeGoalRoundPoints } from "./calculations";
+import { calculateActivityRewardRange, calculateActivityRewards, calculateEntertainmentCharge, calculateGoalBonus, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateNetMinutes, calculateQuotaBalances, calculateQuotaSupportDays, calculateRollingEntertainmentAverageHours, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, normalizeRewardRange, resolveGoalEffectiveBonusRate, sumGoalRoundPoints, sumRollingPoints, summarizeGoalRoundPoints } from "./calculations";
 
 function shanghaiDate(value: string) {
   return new Date(`${value}+08:00`);
@@ -328,20 +328,25 @@ test("goal rounds still discard points outside their rolling window", () => {
   assert.equal(sumGoalRoundPoints(records, 7, undefined, now), 80);
 });
 
-test("goal bonuses use the fixed target percentage and the user's reward rate", () => {
-  const expected = [
-    { points: 18.75, minutes: 75 },
-    { points: 100.8, minutes: 403.2 },
-    { points: 310.5, minutes: 1242 },
-    { points: 742.5, minutes: 2970 },
-    { points: 2299.5, minutes: 9198 },
+test("goal bonuses use the calibrated base target percentages and scale with growth density", () => {
+  const expectedBase = [
+    { points: 7.5, minutes: 37.5 },
+    { points: 40.32, minutes: 201.6 },
+    { points: 124.2, minutes: 621 },
+    { points: 237.6, minutes: 1188 },
+    { points: 459.9, minutes: 2299.5 },
   ];
 
   GOAL_DEFINITIONS.forEach((goal, index) => {
-    const bonus = calculateGoalBonus(goal.targetPoints, goal.bonusRate, 4);
-    assert.ok(Math.abs(bonus.bonusPoints - expected[index].points) < 1e-9);
-    assert.ok(Math.abs(bonus.earnedMinutes - expected[index].minutes) < 1e-9);
+    const bonus = calculateGoalBonus(goal.targetPoints, goal.bonusRate, 5);
+    assert.ok(Math.abs(bonus.bonusPoints - expectedBase[index].points) < 1e-9);
+    assert.ok(Math.abs(bonus.earnedMinutes - expectedBase[index].minutes) < 1e-9);
   });
+
+  const daily = GOAL_DEFINITIONS[0];
+  assert.deepEqual(resolveGoalEffectiveBonusRate(daily, 5.5), { baseRate: 0.1, densityBonusRate: 0, effectiveRate: 0.1, tier: 0 });
+  assert.deepEqual(resolveGoalEffectiveBonusRate(daily, 6.0), { baseRate: 0.1, densityBonusRate: 0.08, effectiveRate: 0.18, tier: 1 });
+  assert.deepEqual(resolveGoalEffectiveBonusRate(daily, 7.0), { baseRate: 0.1, densityBonusRate: 0.15, effectiveRate: 0.25, tier: 2 });
 });
 
 test("goal definitions use the configured daily average targets", () => {
