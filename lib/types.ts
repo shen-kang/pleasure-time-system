@@ -120,6 +120,8 @@ export type UserSettings = {
    | "zero_idle_reward"
    | "synergy_reward"
    | "checklist_reward"
+   | "daily_net_bonus"
+   | "daily_net_penalty"
    | "shop_purchase"
    | "wish_redeem";
 

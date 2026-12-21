@@ -552,12 +552,22 @@ export function GameHall({
                 {yesterdayReport.idleTriggerCount} 次
               </span>
             </p>
+            {yesterdayReport.dailyNetSettlementMinutes !== null && (
+              <p>
+                每日净收支 1 倍结算：
+                <span className={`font-semibold tabular-nums ${yesterdayReport.dailyNetSettlementMinutes >= 0 ? "text-emerald-400" : "text-coral"}`}>
+                  {yesterdayReport.dailyNetSettlementMinutes >= 0 ? "+" : ""}
+                  {formatShortMinutes(yesterdayReport.dailyNetSettlementMinutes)} 分钟（
+                  {yesterdayReport.dailyNetSettlementMinutes >= 0 ? "净挣再赠 1 倍" : "净耗多扣 1 倍"}）
+                </span>
+              </p>
+            )}
           </div>
 
           {gameLedgerEvents.length > 0 && (
             <details className="rounded-xl border border-line/70 bg-elevated/30 px-3.5 py-2.5">
               <summary className="cursor-pointer list-none text-xs font-semibold text-slate-400">
-                最近奖励与任务赏金流水 · {gameLedgerEvents.length}
+                最近奖惩与任务赏金流水 · {gameLedgerEvents.length}
               </summary>
               <ul className="mt-2 divide-y divide-line/50">
                 {gameLedgerEvents.slice(0, 12).map(ev => (

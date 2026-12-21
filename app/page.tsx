@@ -680,6 +680,7 @@ export default function Home() {
   const lastAutoStartAttemptRef = useRef(0);
   const autoStartInFlightRef = useRef(false);
   const previousActiveTimerRef = useRef<ActiveTimer | null>(null);
+  const settledDailyNetCheckKeyRef = useRef<string | null>(null);
   const growthCategories = useMemo(
     () => categories.filter(category => category.kind !== "neutral" && category.kind !== "entertainment"),
     [categories],
@@ -841,6 +842,19 @@ export default function Home() {
      try {
      // The database also runs this independently when every device is asleep.
      await recClient.rpc("sync_active_timer");
+     // Settle any completed days since 2026-12-21 (1x bonus on net gain / 1x extra deduction on net loss).
+     const settlementCheckKey = `${uid}:${formatBusinessDate(Date.now(), "date-key")}`;
+     let newlySettledDailyNet: GameLedgerEvent[] = [];
+     if (settledDailyNetCheckKeyRef.current !== settlementCheckKey) {
+       settledDailyNetCheckKeyRef.current = settlementCheckKey;
+       const { data: settlementData, error: settlementError } = await recClient.rpc("settle_daily_net_balance");
+       if (!settlementError && settlementData && Array.isArray((settlementData as { settled?: unknown }).settled)) {
+         newlySettledDailyNet = (settlementData as { settled: GameLedgerEvent[] }).settled;
+       } else if (settlementError) {
+         // Allow retry if transient error occurred
+         settledDailyNetCheckKeyRef.current = null;
+       }
+     }
      const [{ data: rd }, { data: sd }, { data: td, error: timerError }, { data: cd }, { error: categoryKindError }, { data: settingsData, error: settingsError }, { data: adjustmentData, error: adjustmentError }, { data: growthEstimateData, error: growthEstimateError }, { data: interestSettingsData, error: interestSettingsError }, { data: interestHistoryData, error: interestHistoryError }, { data: goalData, error: goalError }, { data: ledgerData, error: ledgerError }, { data: triggerData, error: triggerError }] = await Promise.all([
        recClient.from("activity_records").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
        recClient.from("entertainment_spends").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
@@ -865,6 +879,16 @@ export default function Home() {
         if (latestGrowth) setFocusScore(halfPointScore(latestGrowth.focus_score, 10));
         if (latestPlay) setEntertainmentScore(halfPointScore(latestPlay.enjoyment_score, 5));
         rememberedScoresUserRef.current = uid;
+      }
+      if (newlySettledDailyNet.length > 0 && !disposed) {
+        const totalDelta = newlySettledDailyNet.reduce((sum, ev) => sum + Number(ev.delta_minutes || 0), 0);
+        const latestDate = String(newlySettledDailyNet[newlySettledDailyNet.length - 1]?.metadata?.business_date || "昨日");
+        const countSuffix = newlySettledDailyNet.length > 1 ? `（共结算 ${newlySettledDailyNet.length} 天）` : `（${latestDate}）`;
+        if (totalDelta > 0) {
+          showToast(`⚖️ 每日净挣 1 倍赠时${countSuffix}：额外入账 +${formatMinutes(totalDelta)} 分钟`);
+        } else if (totalDelta < 0) {
+          showToast(`⚠️ 每日净耗 1 倍追扣${countSuffix}：额外扣除 -${formatMinutes(Math.abs(totalDelta))} 分钟`, "error");
+        }
       }
       if (!timerError) {
         if (timerVersion === timerMutationVersionRef.current && timerMutationsRef.current === 0) {
@@ -1282,29 +1306,52 @@ export default function Home() {
     const goalRewardEarned = goalRewards
       .filter(reward => isSameBusinessDay(reward.awarded_at, timerNow))
       .reduce((sum, reward) => sum + Number(reward.earned_minutes), 0);
-    const gameRewardEarned = gameLedgerEvents
-      .filter(ev => Number(ev.delta_minutes) > 0 && isSameBusinessDay(ev.created_at, timerNow))
+    // Exclude daily_net_bonus / daily_net_penalty (which settle yesterday at 00:00) so yesterday's
+    // leveraged settlement never feeds back into today's reserve/consumption base.
+    const todayNonSettlementLedger = gameLedgerEvents.filter(
+      ev =>
+        ev.event_type !== "daily_net_bonus"
+        && ev.event_type !== "daily_net_penalty"
+        && isSameBusinessDay(ev.created_at, timerNow),
+    );
+    const dailyBonusEarned = todayNonSettlementLedger
+      .filter(ev => (ev.event_type === "checklist_reward" || ev.event_type === "zero_idle_reward") && Number(ev.delta_minutes) > 0)
       .reduce((sum, ev) => sum + Number(ev.delta_minutes), 0);
-    const gameCostDeducted = gameLedgerEvents
-      .filter(ev => Number(ev.delta_minutes) < 0 && isSameBusinessDay(ev.created_at, timerNow))
+    const gameRewardEarned = todayNonSettlementLedger
+      .filter(ev => Number(ev.delta_minutes) > 0)
+      .reduce((sum, ev) => sum + Number(ev.delta_minutes), 0);
+    const gameCostDeducted = todayNonSettlementLedger
+      .filter(ev => Number(ev.delta_minutes) < 0)
       .reduce((sum, ev) => sum + Math.abs(Number(ev.delta_minutes)), 0);
     const rewardEarned = goalRewardEarned + gameRewardEarned;
-    const deducted = spends
+    const spendsDeducted = spends
       .filter(spend => isSameBusinessDay(spend.created_at, timerNow))
-      .reduce((sum, spend) => sum + Number(spend.minutes), 0) + gameCostDeducted;
-    const totalReserved = activityEarned + rewardEarned;
-    const totalNet = totalReserved - deducted;
+      .reduce((sum, spend) => sum + Number(spend.minutes), 0);
+    const deducted = spendsDeducted + gameCostDeducted;
+    // Exact daily leveraged settlement base: growth earned + task/zero-idle bonuses - entertainment spent
+    // (excludes periodic blind boxes and prior-day settlement events).
+    const battleReserved = activityEarned + dailyBonusEarned;
+    const battleNet = battleReserved - spendsDeducted;
     return {
       activityEarned,
+      dailyBonusEarned,
       rewardEarned,
       deducted,
+      spendsDeducted,
       net: activityEarned - deducted,
-      totalReserved,
-      totalNet,
+      totalReserved: battleReserved,
+      totalNet: battleNet,
     };
   }, [gameLedgerEvents, goalRewards, records, spends, timerNow]);
 
   const todayDateKey = formatBusinessDate(timerNow, "date-key");
+  // If the page stays open past Shanghai midnight (00:00), automatically trigger settlement for the day that just ended.
+  useEffect(() => {
+    if (!initialSyncDone || !userId || !supabase) return;
+    const key = `${userId}:${todayDateKey}`;
+    if (settledDailyNetCheckKeyRef.current === key) return;
+    void refreshTimerDataRef.current?.();
+  }, [initialSyncDone, todayDateKey, userId]);
   const idleTriggersToday = useMemo(
     () => idleAutoTriggers.filter(item => item.business_date === todayDateKey).length,
     [idleAutoTriggers, todayDateKey],
@@ -3345,7 +3392,7 @@ export default function Home() {
                   ? entertainmentTimerPreview.chargedMinutes
                   : 0;
                 const battleReserve = Math.max(0, todayQuotaFlow.totalReserved + liveReserveBonus);
-                const battleConsume = Math.max(0, todayQuotaFlow.deducted + liveConsumePenalty);
+                const battleConsume = Math.max(0, todayQuotaFlow.spendsDeducted + liveConsumePenalty);
                 const battleTotal = battleReserve + battleConsume;
                 const rawGrowthPush = battleTotal > 0 ? (battleReserve / battleTotal) * 100 : 50;
                 const growthPushPercent = battleReserve > 0 && battleConsume > 0
@@ -3474,6 +3521,7 @@ export default function Home() {
                             储备 {battleReserve > 0 ? formatSmartDuration(battleReserve, true) : "0m"}
                           </span>
                           <span
+                            title="每日净挣 1 倍奖惩（不含周期大盲盒）：次日 00:00 自动按今日净挣额外再赠 1 倍，若净耗则额外多扣 1 倍"
                             className={`rounded-md border px-2 py-0.5 text-xs font-bold ${
                               netToday > 0.05
                                 ? "border-emerald-400/35 bg-emerald-400/12 text-emerald-300"
@@ -3483,9 +3531,9 @@ export default function Home() {
                             }`}
                           >
                             {netToday > 0.05
-                              ? `今日净挣 ${formatSmartDuration(netToday, true)}`
+                              ? `净挣 ${formatSmartDuration(netToday, true)} · 明日再赠`
                               : netToday < -0.05
-                                ? `今日净耗 ${formatSmartDuration(netToday)}`
+                                ? `净耗 ${formatSmartDuration(netToday)} · 明日多扣`
                                 : "今日收支平衡 0m"}
                           </span>
                           <span className="inline-flex items-center gap-1 font-semibold text-coral" title={liveConsumePenalty > 0 ? `含当前计时预计 -${formatMinutes(liveConsumePenalty)} 分钟` : undefined}>
@@ -3549,7 +3597,7 @@ export default function Home() {
                 ? entertainmentTimerPreview.chargedMinutes
                 : 0;
               const battleReserve = Math.max(0, todayQuotaFlow.totalReserved + liveReserveBonus);
-              const battleConsume = Math.max(0, todayQuotaFlow.deducted + liveConsumePenalty);
+              const battleConsume = Math.max(0, todayQuotaFlow.spendsDeducted + liveConsumePenalty);
               const battleTotal = battleReserve + battleConsume;
               const rawGrowthPush = battleTotal > 0 ? (battleReserve / battleTotal) * 100 : 50;
               const growthPushPercent = battleReserve > 0 && battleConsume > 0
@@ -3604,7 +3652,7 @@ export default function Home() {
                         储备 {battleReserve > 0 ? formatSmartDuration(battleReserve, true) : "0m"}
                       </span>
                       <span className={`font-bold ${netToday > 0.05 ? "text-emerald-300" : netToday < -0.05 ? "text-coral" : "text-slate-400"}`}>
-                        {netToday > 0.05 ? `净挣 ${formatSmartDuration(netToday, true)}` : netToday < -0.05 ? `净耗 ${formatSmartDuration(netToday)}` : "平衡 0m"}
+                        {netToday > 0.05 ? `净挣 ${formatSmartDuration(netToday, true)} · 明日再赠` : netToday < -0.05 ? `净耗 ${formatSmartDuration(netToday)} · 明日多扣` : "平衡 0m"}
                       </span>
                       <span className="inline-flex items-center gap-1 text-coral">
                         消耗 {battleConsume > 0 ? `-${formatSmartDuration(battleConsume)}` : "0m"}

@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   BOSS_REWARD_MINUTES,
+  DAILY_NET_SETTLEMENT_START_DATE,
   ZERO_IDLE_REWARD_MINUTES,
   buildDailyQuests,
   buildYesterdayReport,
   calculateCharacterProgress,
+  calculateDailyNetSettlementBase,
   calculateDailyStreak,
   calculateFlowBoostedRange,
   calculateSkillTree,
@@ -193,4 +195,48 @@ test("yesterday report grades performance S/A/B/C and validates zero-idle eligib
   assert.equal(report.zeroIdleEligible, true);
   assert.equal(BOSS_REWARD_MINUTES, 40);
   assert.equal(ZERO_IDLE_REWARD_MINUTES, 30);
+});
+
+test("calculateDailyNetSettlementBase computes 1x bonus/penalty without periodic blind boxes or recursive compounding", () => {
+  assert.equal(DAILY_NET_SETTLEMENT_START_DATE, "2026-12-21");
+
+  const gainBase = calculateDailyNetSettlementBase({
+    businessDate: "2026-12-21",
+    records: [
+      makeRecord({ id: "g1", earned_minutes: 90, record_kind: "growth", created_at: "2026-12-21T10:00:00+08:00" }),
+      makeRecord({ id: "n1", earned_minutes: 50, record_kind: "neutral", created_at: "2026-12-21T12:00:00+08:00" }),
+      makeRecord({ id: "other", earned_minutes: 100, record_kind: "growth", created_at: "2026-12-20T23:55:00+08:00" }),
+    ],
+    spends: [
+      { id: "s1", profile_id: "u1", minutes: 80, created_at: "2026-12-21T20:00:00+08:00" },
+    ],
+    gameLedgerEvents: [
+      { id: "e1", event_type: "checklist_reward", title: "任务赏金", delta_minutes: 15, created_at: "2026-12-21T15:00:00+08:00" },
+      { id: "e2", event_type: "zero_idle_reward", title: "零闲置奖", delta_minutes: 30, created_at: "2026-12-21T09:00:00+08:00" },
+      // Prior day's 00:00 settlement must NOT count into 2026-12-21
+      { id: "e3", event_type: "daily_net_bonus", title: "昨日净挣结算", delta_minutes: 60, created_at: "2026-12-21T00:00:00+08:00" },
+    ],
+  });
+  assert.equal(gainBase.activityEarned, 90);
+  assert.equal(gainBase.dailyBonusEarned, 45);
+  assert.equal(gainBase.spent, 80);
+  assert.equal(gainBase.net, 55);
+  assert.equal(gainBase.settlementDelta, 55);
+  assert.equal(gainBase.eventKey, "daily-net-2026-12-21");
+
+  const lossBase = calculateDailyNetSettlementBase({
+    businessDate: "2026-12-22",
+    records: [
+      makeRecord({ id: "g2", earned_minutes: 40, record_kind: "growth", created_at: "2026-12-22T10:00:00+08:00" }),
+    ],
+    spends: [
+      { id: "s2", profile_id: "u1", minutes: 125.5, created_at: "2026-12-22T22:00:00+08:00" },
+    ],
+    gameLedgerEvents: [
+      // Prior day's penalty must NOT cascade into 2026-12-22
+      { id: "e4", event_type: "daily_net_penalty", title: "昨日追扣", delta_minutes: -50, created_at: "2026-12-22T00:00:00+08:00" },
+    ],
+  });
+  assert.equal(lossBase.net, -85.5);
+  assert.equal(lossBase.settlementDelta, -85.5);
 });
