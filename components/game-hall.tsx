@@ -598,7 +598,7 @@ export function GameHall({
                               : "border-coral/40 bg-coral/15 text-coral"
                           }`}
                         >
-                          1 倍结算 {settlement >= 0 ? "再赠" : "追扣"} {formatSignedCompact(settlement)}
+                          次日结算 {settlement >= 0 ? "再赠" : "追扣"} {formatSignedCompact(settlement)}
                         </span>
                         <p className="mt-1.5 text-xs tabular-nums text-slate-300">
                           含结算总变动{" "}
@@ -609,7 +609,7 @@ export function GameHall({
                       </>
                     ) : (
                       <span className="inline-block rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs text-slate-400">
-                        昨日无 1 倍结算变动
+                        昨日无额外结算变动
                       </span>
                     )}
                   </div>
@@ -688,7 +688,7 @@ export function GameHall({
                   </strong>
                   {Math.abs(cumulativeSettlement) >= 0.05 && (
                     <span>
-                      {" "}（1 倍结算{" "}
+                      {" "}（净收支奖惩{" "}
                       <strong className={cumulativeSettlement >= 0 ? "text-emerald-300" : "text-coral"}>
                         {formatSignedCompact(cumulativeSettlement)}
                       </strong>
@@ -751,7 +751,7 @@ export function GameHall({
                             <p>消耗：-{formatShortMinutes(point.spentMinutes)}m</p>
                             {Math.abs(point.settlementMinutes) >= 0.05 && (
                               <p className={point.settlementMinutes >= 0 ? "text-emerald-400" : "text-coral"}>
-                                1 倍结算：{formatSignedDuration(point.settlementMinutes)}（总变动 {formatSignedDuration(point.totalEffectMinutes)}）
+                                次日奖惩：{formatSignedDuration(point.settlementMinutes)}（总变动 {formatSignedDuration(point.totalEffectMinutes)}）
                               </p>
                             )}
                           </div>

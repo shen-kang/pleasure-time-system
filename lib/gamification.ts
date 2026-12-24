@@ -571,6 +571,7 @@ export const GAME_SHOP_ITEMS: ShopItemDefinition[] = [
 ];
 
 export const DAILY_NET_SETTLEMENT_START_DATE = "2026-12-21";
+export const DAILY_NET_SETTLEMENT_RATE = 0.5;
 
 export type DailyNetSettlementBase = {
   businessDate: string;
@@ -583,8 +584,9 @@ export type DailyNetSettlementBase = {
 };
 
 /**
- * Computes the 1x leveraged daily net settlement base for a Shanghai business day:
+ * Computes the 0.5x leveraged daily net settlement base for a Shanghai business day:
  *   net = growth activity earned + daily checklist/zero-idle bonuses - entertainment spent.
+ *   settlementDelta = round(net * 0.5, 2)
  * Explicitly excludes periodic goal_rewards (blind boxes) and daily_net_bonus/penalty itself
  * to prevent inflation spikes and recursive compounding.
  */
@@ -611,7 +613,8 @@ export function calculateDailyNetSettlementBase(params: {
     .reduce((sum, sp) => sum + (Number(sp.minutes) || 0), 0);
 
   const net = Number((activityEarned + dailyBonusEarned - spent).toFixed(2));
-  const settlementDelta = Math.abs(net) < 0.05 ? 0 : net;
+  const rawDelta = Number((net * DAILY_NET_SETTLEMENT_RATE).toFixed(2));
+  const settlementDelta = Math.abs(rawDelta) < 0.05 ? 0 : rawDelta;
 
   return {
     businessDate,

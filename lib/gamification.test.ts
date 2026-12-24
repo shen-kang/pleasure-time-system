@@ -222,7 +222,7 @@ test("calculateDailyNetSettlementBase computes 1x bonus/penalty without periodic
   assert.equal(gainBase.dailyBonusEarned, 45);
   assert.equal(gainBase.spent, 80);
   assert.equal(gainBase.net, 55);
-  assert.equal(gainBase.settlementDelta, 55);
+  assert.equal(gainBase.settlementDelta, 27.5);
   assert.equal(gainBase.eventKey, "daily-net-2026-12-21");
 
   const lossBase = calculateDailyNetSettlementBase({
@@ -239,7 +239,7 @@ test("calculateDailyNetSettlementBase computes 1x bonus/penalty without periodic
     ],
   });
   assert.equal(lossBase.net, -85.5);
-  assert.equal(lossBase.settlementDelta, -85.5);
+  assert.equal(lossBase.settlementDelta, -42.75);
 });
 
 test("buildDailyNetHistory builds daily net series and aligns yesterday leveraged settlement", () => {

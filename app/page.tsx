@@ -885,9 +885,9 @@ export default function Home() {
         const latestDate = String(newlySettledDailyNet[newlySettledDailyNet.length - 1]?.metadata?.business_date || "昨日");
         const countSuffix = newlySettledDailyNet.length > 1 ? `（共结算 ${newlySettledDailyNet.length} 天）` : `（${latestDate}）`;
         if (totalDelta > 0) {
-          showToast(`⚖️ 每日净挣 1 倍赠时${countSuffix}：额外入账 +${formatMinutes(totalDelta)} 分钟`);
+          showToast(`⚖️ 每日净挣 0.5 倍赠时${countSuffix}：额外入账 +${formatMinutes(totalDelta)} 分钟`);
         } else if (totalDelta < 0) {
-          showToast(`⚠️ 每日净耗 1 倍追扣${countSuffix}：额外扣除 -${formatMinutes(Math.abs(totalDelta))} 分钟`, "error");
+          showToast(`⚠️ 每日净耗 0.5 倍追扣${countSuffix}：额外扣除 -${formatMinutes(Math.abs(totalDelta))} 分钟`, "error");
         }
       }
       if (!timerError) {
@@ -2910,7 +2910,7 @@ export default function Home() {
                 </p>
                 {yesterdayReport.dailyNetSettlementMinutes !== null && (
                   <p className="mt-0.5 text-[10px] tabular-nums text-slate-400">
-                    1倍结算后 {yesterdayReport.dailyTotalLeveragedNetMinutes >= 0 ? "+" : ""}{formatMinutes(yesterdayReport.dailyTotalLeveragedNetMinutes)}m
+                    含结算合计 {yesterdayReport.dailyTotalLeveragedNetMinutes >= 0 ? "+" : ""}{formatMinutes(yesterdayReport.dailyTotalLeveragedNetMinutes)}m
                   </p>
                 )}
               </div>
@@ -3531,7 +3531,7 @@ export default function Home() {
                             储备 {battleReserve > 0 ? formatSmartDuration(battleReserve, true) : "0m"}
                           </span>
                           <span
-                            title="每日净挣 1 倍奖惩（不含周期大盲盒）：次日 00:00 自动按今日净挣额外再赠 1 倍，若净耗则额外多扣 1 倍"
+                            title="每日净收支 0.5 倍奖惩（不含周期大盲盒）：次日 00:00 自动按今日净挣额外再赠 0.5 倍，若净耗则额外追扣 0.5 倍"
                             className={`rounded-md border px-2 py-0.5 text-xs font-bold ${
                               netToday > 0.05
                                 ? "border-emerald-400/35 bg-emerald-400/12 text-emerald-300"
@@ -3541,9 +3541,9 @@ export default function Home() {
                             }`}
                           >
                             {netToday > 0.05
-                              ? `净挣 ${formatSmartDuration(netToday, true)} · 明日再赠`
+                              ? `净挣 ${formatSmartDuration(netToday, true)} · 明日再赠 ${formatSmartDuration(netToday * 0.5, true)}`
                               : netToday < -0.05
-                                ? `净耗 ${formatSmartDuration(netToday)} · 明日多扣`
+                                ? `净耗 ${formatSmartDuration(netToday)} · 明日追扣 ${formatSmartDuration(netToday * 0.5)}`
                                 : "今日收支平衡 0m"}
                           </span>
                           <span className="inline-flex items-center gap-1 font-semibold text-coral" title={liveConsumePenalty > 0 ? `含当前计时预计 -${formatMinutes(liveConsumePenalty)} 分钟` : undefined}>
@@ -3662,7 +3662,11 @@ export default function Home() {
                         储备 {battleReserve > 0 ? formatSmartDuration(battleReserve, true) : "0m"}
                       </span>
                       <span className={`font-bold ${netToday > 0.05 ? "text-emerald-300" : netToday < -0.05 ? "text-coral" : "text-slate-400"}`}>
-                        {netToday > 0.05 ? `净挣 ${formatSmartDuration(netToday, true)} · 明日再赠` : netToday < -0.05 ? `净耗 ${formatSmartDuration(netToday)} · 明日多扣` : "平衡 0m"}
+                        {netToday > 0.05
+                          ? `净挣 ${formatSmartDuration(netToday, true)} · 赠${formatSmartDuration(netToday * 0.5, true)}`
+                          : netToday < -0.05
+                            ? `净耗 ${formatSmartDuration(netToday)} · 扣${formatSmartDuration(netToday * 0.5)}`
+                            : "平衡 0m"}
                       </span>
                       <span className="inline-flex items-center gap-1 text-coral">
                         消耗 {battleConsume > 0 ? `-${formatSmartDuration(battleConsume)}` : "0m"}
