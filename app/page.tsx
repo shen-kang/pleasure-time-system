@@ -14,7 +14,7 @@ import type { TooltipProps } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { ActiveTimer, ActivityRecord, CategoryKind, colorPalette, EntertainmentSpend, GameLedgerEvent, GoalReward, GoalRewardType, IdleAutoTrigger, Period, ThemeMode, TimeInterestRatePeriod, TimerKind, TimerSyncResult, UserCategory, UserSettings } from "@/lib/types";
 import { calculateActivityRewardRange, calculateEntertainmentCharge, calculateGoalBonusRange, calculateGoalRequiredDailyPoints, calculateLuckIndex, calculateQuotaBalances, calculateQuotaSupportDays, drawRewardRate, getCurrentTimeInterestAnnualRate, GOAL_DEFINITIONS, GOAL_DENSITY_TIER1_THRESHOLD, GOAL_DENSITY_TIER2_THRESHOLD, MAX_TIME_INTEREST_ANNUAL_RATE, resolveGoalEffectiveBonusRate, summarizeGoalRoundPoints } from "@/lib/calculations";
-import { buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
+import { buildDailyNetHistory, buildYesterdayReport, calculateCharacterProgress, calculateDailyStreak, calculateFlowBoostedRange, calculateSkillTree, classifyRewardRarity, ZERO_IDLE_REWARD_MINUTES, type RewardRarityCode, type YesterdayReport } from "@/lib/gamification";
 import {
   buildActivityDpsRankings,
   buildDailyLifeDpsMap,
@@ -1531,10 +1531,21 @@ export default function Home() {
     };
   }, [period, records, spends, timerNow]);
 
+  const dailyNetHistory = useMemo(
+    () => buildDailyNetHistory({
+      records,
+      spends,
+      gameLedgerEvents,
+      days: 30,
+      now: new Date(timerNow),
+    }),
+    [gameLedgerEvents, records, spends, timerNow],
+  );
+
   const reviewDayKey = formatBusinessDate(timerNow, "date-key");
   const periodReview = useMemo(
-    () => buildPeriodReview(records, spends, goalRewards, period, new Date(timerNow), DAILY_TARGET, timeInterestRates),
-    [goalRewards, period, records, reviewDayKey, spends, timeInterestRates],
+    () => buildPeriodReview(records, spends, goalRewards, period, new Date(timerNow), DAILY_TARGET, timeInterestRates, gameLedgerEvents),
+    [gameLedgerEvents, goalRewards, period, records, reviewDayKey, spends, timeInterestRates],
   );
 
   const trendData = useMemo(() => {
@@ -2772,23 +2783,11 @@ export default function Home() {
                     <span className="text-xs text-slate-400">本次幸运指数</span>
                     <span className="font-bold tabular-nums text-slate-100">{revealedLuckIndex}</span>
                   </div>
-                  {(Number(settlementReveal.activity.flow_stage || 0) > 0 || settlementReveal.activity.buff_applied) && (
+                  {Number(settlementReveal.activity.flow_stage || 0) > 0 && (
                     <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-semibold">
-                      {Number(settlementReveal.activity.flow_stage || 0) > 0 && (
-                        <span className="rounded-full border border-aqua/30 bg-aqua/10 px-2.5 py-0.5 text-aqua">
-                          心流阶段 {settlementReveal.activity.flow_stage}
-                        </span>
-                      )}
-                      {settlementReveal.activity.buff_applied?.includes("lucky_dice") && (
-                        <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2.5 py-0.5 text-amber-300">
-                          幸运骰子生效
-                        </span>
-                      )}
-                      {settlementReveal.activity.buff_applied?.includes("double_charge") && (
-                        <span className="rounded-full border border-fuchsia-400/35 bg-fuchsia-400/10 px-2.5 py-0.5 text-fuchsia-300">
-                          双倍充能 +25%
-                        </span>
-                      )}
+                      <span className="rounded-full border border-aqua/30 bg-aqua/10 px-2.5 py-0.5 text-aqua">
+                        心流阶段 {settlementReveal.activity.flow_stage}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -2902,18 +2901,29 @@ export default function Home() {
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2.5 text-center">
               <div className="rounded-lg border border-line bg-elevated/60 p-3">
-                <p className="text-[11px] text-slate-500">昨日积分</p>
-                <p className="mt-1 text-xl font-bold tabular-nums text-aqua">{yesterdayReport.points}</p>
+                <p className="text-[11px] text-slate-500">
+                  昨日{yesterdayReport.dailyBaseNetMinutes >= 0 ? "净挣" : "净消耗"}
+                </p>
+                <p className={`mt-1 text-xl font-bold tabular-nums ${yesterdayReport.dailyBaseNetMinutes >= 0 ? "text-emerald-300" : "text-coral"}`}>
+                  {yesterdayReport.dailyBaseNetMinutes >= 0 ? "+" : ""}
+                  {formatMinutes(yesterdayReport.dailyBaseNetMinutes)}m
+                </p>
+                {yesterdayReport.dailyNetSettlementMinutes !== null && (
+                  <p className="mt-0.5 text-[10px] tabular-nums text-slate-400">
+                    1倍结算后 {yesterdayReport.dailyTotalLeveragedNetMinutes >= 0 ? "+" : ""}{formatMinutes(yesterdayReport.dailyTotalLeveragedNetMinutes)}m
+                  </p>
+                )}
               </div>
               <div className="rounded-lg border border-line bg-elevated/60 p-3">
-                <p className="text-[11px] text-slate-500">昨日手气</p>
-                <p className="mt-1 text-xl font-bold tabular-nums text-amber-300">
-                  {yesterdayReport.avgLuckIndex != null ? `${yesterdayReport.avgLuckIndex}%` : "暂无"}
+                <p className="text-[11px] text-slate-500">昨日积分</p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-aqua">{yesterdayReport.points}</p>
+                <p className="mt-0.5 text-[10px] tabular-nums text-slate-400">
+                  手气 {yesterdayReport.avgLuckIndex != null ? `${yesterdayReport.avgLuckIndex}%` : "暂无"}
                 </p>
               </div>
             </div>
             <div className="mt-3 rounded-lg border border-line bg-canvas/40 px-3 py-2.5 text-xs leading-6 text-slate-300">
-              <p>成长 {yesterdayReport.growthMinutes} 分 · 游玩 {yesterdayReport.playMinutes} 分 · 复利 +{yesterdayReport.interestMinutes} 分</p>
+              <p>储备 +{formatMinutes(yesterdayReport.dailyBaseReserveMinutes)}m · 消耗 -{formatMinutes(yesterdayReport.dailyBaseSpentMinutes)}m · 复利 +{yesterdayReport.interestMinutes}m</p>
               <p>MVP 技能：<span className="font-semibold text-aqua">{yesterdayReport.mvpSkill || "暂无"}</span> · 自动游玩：<span className={yesterdayReport.idleTriggerCount === 0 ? "text-emerald-400" : "text-coral"}>{yesterdayReport.idleTriggerCount} 次</span></p>
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
@@ -2932,11 +2942,11 @@ export default function Home() {
                 onClick={() => {
                   setYesterdayReportModalOpen(false);
                   setGameHallTab("report");
-                  scrollToSection("game-hall-section");
+                  navigateToView("hall");
                 }}
                 className="h-11 flex-1 rounded-lg bg-aqua px-3 text-sm font-bold text-ink"
               >
-                进入游戏大厅
+                查看战报与趋势
               </button>
             </div>
           </div>
@@ -4017,6 +4027,7 @@ export default function Home() {
               streak={dailyStreak}
               claimedEventKeys={claimedGameEventKeys}
               gameLedgerEvents={gameLedgerEvents}
+              dailyNetHistory={dailyNetHistory}
               yesterdayReport={yesterdayReport}
               yesterdayLifeDps={yesterdayLifeDps}
               monthlySeason={monthlySeason}

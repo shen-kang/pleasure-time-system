@@ -4,6 +4,7 @@ import {
   BOSS_REWARD_MINUTES,
   DAILY_NET_SETTLEMENT_START_DATE,
   ZERO_IDLE_REWARD_MINUTES,
+  buildDailyNetHistory,
   buildDailyQuests,
   buildYesterdayReport,
   calculateCharacterProgress,
@@ -239,4 +240,58 @@ test("calculateDailyNetSettlementBase computes 1x bonus/penalty without periodic
   });
   assert.equal(lossBase.net, -85.5);
   assert.equal(lossBase.settlementDelta, -85.5);
+});
+
+test("buildDailyNetHistory builds daily net series and aligns yesterday leveraged settlement", () => {
+  const now = new Date("2026-12-25T09:00:00+08:00");
+  const records = [
+    makeRecord({ id: "g23", earned_minutes: 120, record_kind: "growth", created_at: "2026-12-23T14:00:00+08:00" }),
+    makeRecord({ id: "g24", earned_minutes: 100, record_kind: "growth", created_at: "2026-12-24T15:00:00+08:00" }),
+  ];
+  const spends = [
+    { id: "s23", profile_id: "u1", minutes: 50, created_at: "2026-12-23T21:00:00+08:00" },
+    { id: "s24", profile_id: "u1", minutes: 241.5, created_at: "2026-12-24T22:00:00+08:00" },
+  ];
+  const gameLedgerEvents = [
+    { id: "e1", event_type: "zero_idle_reward" as const, title: "零闲置奖", delta_minutes: 30, created_at: "2026-12-24T09:00:00+08:00" },
+    {
+      id: "e2",
+      event_type: "daily_net_penalty" as const,
+      event_key: "daily-net-2026-12-24",
+      title: "每日净耗 1 倍追扣 (2026-12-24)",
+      delta_minutes: -111.5,
+      metadata: { business_date: "2026-12-24" },
+      created_at: "2026-12-25T00:00:00+08:00",
+    },
+  ];
+
+  const series = buildDailyNetHistory({ records, spends, gameLedgerEvents, days: 3, now });
+  assert.equal(series.length, 3);
+  assert.equal(series[0].dateKey, "2026-12-22");
+  assert.equal(series[0].netMinutes, 0);
+  assert.equal(series[1].dateKey, "2026-12-23");
+  assert.equal(series[1].netMinutes, 70);
+  assert.equal(series[2].dateKey, "2026-12-24");
+  assert.equal(series[2].reserveMinutes, 130);
+  assert.equal(series[2].spentMinutes, 241.5);
+  assert.equal(series[2].netMinutes, -111.5);
+  assert.equal(series[2].settlementMinutes, -111.5);
+  assert.equal(series[2].totalEffectMinutes, -223);
+
+  const report = buildYesterdayReport({
+    records,
+    spends,
+    goalRewards: [],
+    gameLedgerEvents,
+    timeInterestRates: [],
+    idleTriggers: [],
+    rewardRateMin: 3,
+    rewardRateMax: 7,
+    now,
+  });
+  assert.equal(report.dailyBaseReserveMinutes, 130);
+  assert.equal(report.dailyBaseSpentMinutes, 241.5);
+  assert.equal(report.dailyBaseNetMinutes, -111.5);
+  assert.equal(report.dailyNetSettlementMinutes, -111.5);
+  assert.equal(report.dailyTotalLeveragedNetMinutes, -223);
 });

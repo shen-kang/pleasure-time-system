@@ -624,6 +624,93 @@ export function calculateDailyNetSettlementBase(params: {
   };
 }
 
+export type DailyNetHistoryPoint = {
+  dateKey: string;
+  label: string;
+  activityEarned: number;
+  dailyBonusEarned: number;
+  reserveMinutes: number;
+  spentMinutes: number;
+  netMinutes: number;
+  settlementMinutes: number;
+  totalEffectMinutes: number;
+};
+
+/**
+ * Builds daily net gain/loss series for the past N completed Asia/Shanghai business days
+ * (ending yesterday), aligned with the 1x leveraged settlement formula.
+ */
+export function buildDailyNetHistory(params: {
+  records: ActivityRecord[];
+  spends: EntertainmentSpend[];
+  gameLedgerEvents: GameLedgerEvent[];
+  days?: number;
+  now?: Date;
+}): DailyNetHistoryPoint[] {
+  const { records, spends, gameLedgerEvents, days = 30, now = new Date() } = params;
+  const safeDays = Math.max(1, Math.min(90, Math.floor(days)));
+  const todayStart = startOfBusinessDay(now);
+  const startDay = addBusinessDays(todayStart, -safeDays);
+
+  const activityByDay = new Map<string, number>();
+  for (const r of records) {
+    if (r.record_kind === "neutral") continue;
+    const key = formatBusinessDate(r.created_at, "date-key");
+    activityByDay.set(key, (activityByDay.get(key) || 0) + (Number(r.earned_minutes) || 0));
+  }
+
+  const dailyBonusByDay = new Map<string, number>();
+  const settlementByDay = new Map<string, number>();
+  for (const ev of gameLedgerEvents) {
+    if (
+      (ev.event_type === "checklist_reward" || ev.event_type === "zero_idle_reward")
+      && Number(ev.delta_minutes) > 0
+    ) {
+      const key = formatBusinessDate(ev.created_at, "date-key");
+      dailyBonusByDay.set(key, (dailyBonusByDay.get(key) || 0) + Number(ev.delta_minutes));
+    } else if (ev.event_type === "daily_net_bonus" || ev.event_type === "daily_net_penalty") {
+      const metaDate = typeof ev.metadata?.business_date === "string"
+        ? ev.metadata.business_date
+        : ev.event_key?.startsWith("daily-net-")
+          ? ev.event_key.slice("daily-net-".length)
+          : null;
+      if (metaDate) {
+        settlementByDay.set(metaDate, (settlementByDay.get(metaDate) || 0) + (Number(ev.delta_minutes) || 0));
+      }
+    }
+  }
+
+  const spentByDay = new Map<string, number>();
+  for (const sp of spends) {
+    const key = formatBusinessDate(sp.created_at, "date-key");
+    spentByDay.set(key, (spentByDay.get(key) || 0) + (Number(sp.minutes) || 0));
+  }
+
+  return Array.from({ length: safeDays }, (_, idx) => {
+    const day = addBusinessDays(startDay, idx);
+    const dateKey = formatBusinessDate(day, "date-key");
+    const label = formatBusinessDate(day, "month-day");
+    const activityEarned = Number((activityByDay.get(dateKey) || 0).toFixed(1));
+    const dailyBonusEarned = Number((dailyBonusByDay.get(dateKey) || 0).toFixed(1));
+    const reserveMinutes = Number((activityEarned + dailyBonusEarned).toFixed(1));
+    const spentMinutes = Number((spentByDay.get(dateKey) || 0).toFixed(1));
+    const netMinutes = Number((reserveMinutes - spentMinutes).toFixed(1));
+    const settlementMinutes = Number((settlementByDay.get(dateKey) || 0).toFixed(1));
+    const totalEffectMinutes = Number((netMinutes + settlementMinutes).toFixed(1));
+    return {
+      dateKey,
+      label,
+      activityEarned,
+      dailyBonusEarned,
+      reserveMinutes,
+      spentMinutes,
+      netMinutes,
+      settlementMinutes,
+      totalEffectMinutes,
+    };
+  });
+}
+
 export type YesterdayReportGrade = "S" | "A" | "B" | "C" | "REST";
 
 export type YesterdayReport = {
@@ -637,7 +724,11 @@ export type YesterdayReport = {
   growthMinutes: number;
   playMinutes: number;
   netMinutes: number;
+  dailyBaseReserveMinutes: number;
+  dailyBaseSpentMinutes: number;
+  dailyBaseNetMinutes: number;
   dailyNetSettlementMinutes: number | null;
+  dailyTotalLeveragedNetMinutes: number;
   interestMinutes: number;
   mvpSkill: string | null;
   mvpMinutes: number;
@@ -760,11 +851,22 @@ export function buildYesterdayReport(params: {
   }
 
   const zeroIdleEligible = idleTriggerCount === 0 && growthMinutes >= ZERO_IDLE_MIN_GROWTH_MINUTES;
+  const yesterdayBase = calculateDailyNetSettlementBase({
+    businessDate: yesterdayDateKey,
+    records,
+    spends,
+    gameLedgerEvents,
+  });
   const yesterdayNetEvent = gameLedgerEvents.find(
     ev =>
       ev.event_key === `daily-net-${yesterdayDateKey}`
       && (ev.event_type === "daily_net_bonus" || ev.event_type === "daily_net_penalty"),
   );
+  const dailyBaseReserveMinutes = Number((yesterdayBase.activityEarned + yesterdayBase.dailyBonusEarned).toFixed(1));
+  const dailyBaseSpentMinutes = Number(yesterdayBase.spent.toFixed(1));
+  const dailyBaseNetMinutes = Number(yesterdayBase.net.toFixed(1));
+  const dailyNetSettlementMinutes = yesterdayNetEvent ? Number(Number(yesterdayNetEvent.delta_minutes).toFixed(1)) : null;
+  const dailyTotalLeveragedNetMinutes = Number((dailyBaseNetMinutes + (dailyNetSettlementMinutes ?? 0)).toFixed(1));
 
   return {
     yesterdayDateKey,
@@ -777,7 +879,11 @@ export function buildYesterdayReport(params: {
     growthMinutes: Number(growthMinutes.toFixed(1)),
     playMinutes,
     netMinutes: Number((earnedMinutes + goalMinutes - playMinutes).toFixed(1)),
-    dailyNetSettlementMinutes: yesterdayNetEvent ? Number(Number(yesterdayNetEvent.delta_minutes).toFixed(1)) : null,
+    dailyBaseReserveMinutes,
+    dailyBaseSpentMinutes,
+    dailyBaseNetMinutes,
+    dailyNetSettlementMinutes,
+    dailyTotalLeveragedNetMinutes,
     interestMinutes,
     mvpSkill,
     mvpMinutes: Number(mvpMinutes.toFixed(1)),

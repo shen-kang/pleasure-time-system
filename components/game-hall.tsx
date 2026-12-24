@@ -2,6 +2,7 @@
 
 import {
   Award,
+  BarChart3,
   CheckCircle2,
   Crown,
   Flame,
@@ -11,10 +12,26 @@ import {
   ShieldCheck,
   Trophy,
 } from "lucide-react";
-import { PolarAngleAxis, PolarGrid, Radar, RadarChart, ResponsiveContainer, Tooltip } from "recharts";
+import { useState } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  PolarAngleAxis,
+  PolarGrid,
+  Radar,
+  RadarChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import {
   ZERO_IDLE_REWARD_MINUTES,
   type CharacterProgress,
+  type DailyNetHistoryPoint,
   type DailyStreakSummary,
   type SkillNode,
   type YesterdayReport,
@@ -40,6 +57,7 @@ type Props = {
   streak: DailyStreakSummary;
   claimedEventKeys: Set<string>;
   gameLedgerEvents: GameLedgerEvent[];
+  dailyNetHistory: DailyNetHistoryPoint[];
   yesterdayReport: YesterdayReport;
   yesterdayLifeDps: LifeDpsSummary;
   monthlySeason: MonthlySeasonSummary;
@@ -56,6 +74,28 @@ function formatShortMinutes(value: number) {
   return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 });
 }
 
+function formatHoursOneDecimal(minutes: number) {
+  const rounded = Math.round((minutes / 60) * 10) / 10;
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  return `${normalized < 0 ? "-" : ""}${Math.abs(normalized).toFixed(1)}h`;
+}
+
+function formatSignedDuration(minutes: number) {
+  const abs = Math.abs(minutes);
+  if (abs < 0.05) return "0m";
+  const sign = minutes > 0 ? "+" : "-";
+  if (abs >= 60) return `${sign}${formatShortMinutes(abs)}m (${sign}${(abs / 60).toFixed(1)}h)`;
+  return `${sign}${formatShortMinutes(abs)}m`;
+}
+
+function formatSignedCompact(minutes: number) {
+  const abs = Math.abs(minutes);
+  if (abs < 0.05) return "0m";
+  const sign = minutes > 0 ? "+" : "-";
+  if (abs >= 60) return `${sign}${(abs / 60).toFixed(1)}h`;
+  return `${sign}${Math.round(abs)}m`;
+}
+
 export function GameHall({
   activeTab,
   onTabChange,
@@ -66,6 +106,7 @@ export function GameHall({
   streak,
   claimedEventKeys,
   gameLedgerEvents,
+  dailyNetHistory,
   yesterdayReport,
   yesterdayLifeDps,
   monthlySeason,
@@ -77,9 +118,16 @@ export function GameHall({
   busyKey,
   onClaimZeroIdle,
 }: Props) {
+  const [netChartWindow, setNetChartWindow] = useState<14 | 30>(14);
   const zeroIdleClaimed = claimedEventKeys.has(yesterdayReport.zeroIdleEventKey);
   const zeroIdleClaimable = yesterdayReport.zeroIdleEligible && !zeroIdleClaimed;
   const pendingRewardsCount = zeroIdleClaimable ? 1 : 0;
+
+  const visibleNetHistory = dailyNetHistory.slice(-netChartWindow);
+  const netGainDays = visibleNetHistory.filter(d => d.netMinutes > 0.05).length;
+  const netLossDays = visibleNetHistory.filter(d => d.netMinutes < -0.05).length;
+  const cumulativeBaseNet = Number(visibleNetHistory.reduce((sum, d) => sum + d.netMinutes, 0).toFixed(1));
+  const cumulativeSettlement = Number(visibleNetHistory.reduce((sum, d) => sum + d.settlementMinutes, 0).toFixed(1));
 
   const radarData = skills.slice(0, 6).map(skill => ({
     subject: skill.name,
@@ -110,7 +158,7 @@ export function GameHall({
           <div>
             <h2 className="text-base font-semibold text-slate-100">游戏大厅</h2>
             <p className="text-xs text-slate-500">
-              Lv.{character.level} {character.title} · 可用额度 {formatShortMinutes(balanceMinutes)} 分钟
+              Lv.{character.level} {character.title} · 可用额度 {formatHoursOneDecimal(balanceMinutes)}
             </p>
           </div>
         </div>
@@ -502,15 +550,113 @@ export function GameHall({
             </div>
           </div>
 
+          {/* Hero Yesterday Net Gain / Loss Card (Top Priority Metric) */}
+          {(() => {
+            const reserve = Math.max(0, yesterdayReport.dailyBaseReserveMinutes);
+            const spent = Math.max(0, yesterdayReport.dailyBaseSpentMinutes);
+            const baseNet = yesterdayReport.dailyBaseNetMinutes;
+            const settlement = yesterdayReport.dailyNetSettlementMinutes;
+            const totalNet = yesterdayReport.dailyTotalLeveragedNetMinutes;
+            const battleTotal = reserve + spent;
+            const rawGrowthPct = battleTotal > 0 ? (reserve / battleTotal) * 100 : 50;
+            const growthPct = reserve > 0 && spent > 0 ? Math.min(97.5, Math.max(2.5, rawGrowthPct)) : rawGrowthPct;
+            const spentPct = battleTotal > 0 ? 100 - growthPct : 50;
+            const isGain = baseNet > 0.05;
+            const isLoss = baseNet < -0.05;
+
+            return (
+              <div
+                className={`rounded-xl border p-4 ${
+                  isGain
+                    ? "border-emerald-400/35 bg-emerald-400/[0.06]"
+                    : isLoss
+                      ? "border-coral/40 bg-coral/[0.07]"
+                      : "border-line bg-elevated/45"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-400">
+                      {yesterdayReport.yesterdayLabel} 核心盈亏 · {isGain ? "净挣储备" : isLoss ? "净消耗透支" : "收支平衡"}
+                    </p>
+                    <p
+                      className={`mt-1.5 text-2xl font-bold tabular-nums leading-tight sm:text-3xl ${
+                        isGain ? "text-emerald-300" : isLoss ? "text-coral" : "text-slate-200"
+                      }`}
+                    >
+                      {isGain ? "净挣 " : isLoss ? "净消耗 " : "平衡 "}
+                      {formatSignedDuration(baseNet)}
+                    </p>
+                  </div>
+                  <div className="text-left sm:text-right">
+                    {settlement !== null ? (
+                      <>
+                        <span
+                          className={`inline-block rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums ${
+                            settlement >= 0
+                              ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-300"
+                              : "border-coral/40 bg-coral/15 text-coral"
+                          }`}
+                        >
+                          1 倍结算 {settlement >= 0 ? "再赠" : "追扣"} {formatSignedCompact(settlement)}
+                        </span>
+                        <p className="mt-1.5 text-xs tabular-nums text-slate-300">
+                          含结算总变动{" "}
+                          <strong className={totalNet >= 0 ? "text-emerald-300" : "text-coral"}>
+                            {formatSignedDuration(totalNet)}
+                          </strong>
+                        </p>
+                      </>
+                    ) : (
+                      <span className="inline-block rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs text-slate-400">
+                        昨日无 1 倍结算变动
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-3">
+                  <div className="relative flex h-2.5 w-full overflow-hidden rounded-full border border-line/70 bg-elevated">
+                    <div
+                      className={`h-full ${battleTotal > 0 ? "bg-gradient-to-r from-aqua/70 to-emerald-300" : "bg-aqua/25"}`}
+                      style={{ width: `${growthPct}%` }}
+                    />
+                    <div
+                      className={`h-full ${battleTotal > 0 ? "bg-gradient-to-l from-coral/70 to-rose-400" : "bg-coral/25"}`}
+                      style={{ width: `${spentPct}%` }}
+                    />
+                    <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/35" />
+                    {battleTotal > 0 && growthPct > 1 && growthPct < 99 && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 w-1 -translate-x-1/2 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)]"
+                        style={{ left: `${growthPct}%` }}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-xs tabular-nums">
+                    <span className="font-semibold text-aqua">
+                      昨日储备 +{formatShortMinutes(reserve)}m
+                      <span className="ml-1 font-normal text-slate-500">（成长开奖 + 任务/零闲置）</span>
+                    </span>
+                    <span className="font-semibold text-coral">
+                      昨日消耗 -{formatShortMinutes(spent)}m
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-xl border border-line bg-elevated/50 p-3">
               <p className="text-[11px] text-slate-500">昨日积分</p>
               <p className="mt-1 text-lg font-semibold tabular-nums text-aqua">{yesterdayReport.points}</p>
             </div>
             <div className="rounded-xl border border-line bg-elevated/50 p-3">
-              <p className="text-[11px] text-slate-500">成长 / 游玩</p>
-              <p className="mt-1 text-sm font-semibold tabular-nums text-slate-100">
-                {yesterdayReport.growthMinutes}m / {yesterdayReport.playMinutes}m
+              <p className="text-[11px] text-slate-500">昨日综合密度</p>
+              <p className={`mt-1 text-lg font-semibold tabular-nums ${yesterdayLifeDps.rank.tone}`}>
+                {yesterdayLifeDps.lifeDps} <span className="text-xs font-normal text-slate-500">/10</span>
               </p>
             </div>
             <div className="rounded-xl border border-line bg-elevated/50 p-3">
@@ -527,13 +673,111 @@ export function GameHall({
             </div>
           </div>
 
+          {/* Daily Net Gain / Loss Bar Chart */}
+          <div className="rounded-xl border border-line bg-elevated/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-200">
+                  <BarChart3 size={16} className="text-aqua" />每日净挣 / 净消耗趋势
+                </p>
+                <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
+                  净挣 <strong className="text-emerald-400">{netGainDays} 天</strong> · 净耗{" "}
+                  <strong className="text-coral">{netLossDays} 天</strong> · 区间累计{" "}
+                  <strong className={cumulativeBaseNet >= 0 ? "text-emerald-300" : "text-coral"}>
+                    {formatSignedCompact(cumulativeBaseNet)}
+                  </strong>
+                  {Math.abs(cumulativeSettlement) >= 0.05 && (
+                    <span>
+                      {" "}（1 倍结算{" "}
+                      <strong className={cumulativeSettlement >= 0 ? "text-emerald-300" : "text-coral"}>
+                        {formatSignedCompact(cumulativeSettlement)}
+                      </strong>
+                      ）
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="grid grid-cols-2 rounded-lg bg-canvas/70 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setNetChartWindow(14)}
+                  className={`h-7 rounded-md px-2.5 transition ${netChartWindow === 14 ? "bg-panel text-aqua shadow-sm" : "text-slate-500 hover:text-slate-200"}`}
+                >
+                  近14日
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNetChartWindow(30)}
+                  className={`h-7 rounded-md px-2.5 transition ${netChartWindow === 30 ? "bg-panel text-aqua shadow-sm" : "text-slate-500 hover:text-slate-200"}`}
+                >
+                  近30日
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 h-56 w-full rounded-xl border border-line/60 bg-canvas/35 px-2 pt-3">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={visibleNetHistory} margin={{ top: 10, right: 8, left: -6, bottom: 4 }}>
+                  <CartesianGrid vertical={false} stroke="rgb(var(--chart-grid-rgb))" strokeDasharray="4 5" />
+                  <XAxis
+                    dataKey="label"
+                    axisLine={{ stroke: "rgb(var(--chart-axis-rgb))" }}
+                    tickLine={false}
+                    tick={{ fill: "rgb(var(--slate-400-rgb))", fontSize: 11 }}
+                    interval={netChartWindow === 30 ? 4 : 1}
+                    tickMargin={6}
+                  />
+                  <YAxis
+                    width={46}
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fill: "rgb(var(--slate-400-rgb))", fontSize: 11 }}
+                    tickFormatter={(val: number) => `${val > 0 ? "+" : ""}${Math.round(val)}m`}
+                  />
+                  <ReferenceLine y={0} stroke="rgb(var(--slate-500-rgb))" strokeWidth={1.2} />
+                  <Tooltip
+                    cursor={{ fill: "rgb(var(--elevated-rgb) / 0.45)" }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const point = payload[0].payload as DailyNetHistoryPoint;
+                      return (
+                        <div className="rounded-xl border border-line bg-panel/95 px-3 py-2.5 text-xs shadow-deep">
+                          <p className="font-semibold text-slate-100">{point.dateKey}</p>
+                          <p className={`mt-1 font-bold tabular-nums ${point.netMinutes >= 0 ? "text-emerald-300" : "text-coral"}`}>
+                            当日{point.netMinutes >= 0 ? "净挣" : "净耗"}：{formatSignedDuration(point.netMinutes)}
+                          </p>
+                          <div className="mt-1.5 space-y-0.5 tabular-nums text-[11px] text-slate-400">
+                            <p>储备：+{formatShortMinutes(point.reserveMinutes)}m（成长 {formatShortMinutes(point.activityEarned)}m + 奖励 {formatShortMinutes(point.dailyBonusEarned)}m）</p>
+                            <p>消耗：-{formatShortMinutes(point.spentMinutes)}m</p>
+                            {Math.abs(point.settlementMinutes) >= 0.05 && (
+                              <p className={point.settlementMinutes >= 0 ? "text-emerald-400" : "text-coral"}>
+                                1 倍结算：{formatSignedDuration(point.settlementMinutes)}（总变动 {formatSignedDuration(point.totalEffectMinutes)}）
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar dataKey="netMinutes" maxBarSize={netChartWindow === 30 ? 12 : 22} radius={[4, 4, 4, 4]}>
+                    {visibleNetHistory.map(entry => (
+                      <Cell
+                        key={entry.dateKey}
+                        fill={entry.netMinutes >= 0 ? "rgb(var(--aqua-rgb))" : "rgb(var(--coral-rgb))"}
+                        fillOpacity={entry.netMinutes === 0 ? 0.2 : 0.9}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
           <div className="rounded-xl border border-line bg-elevated/40 p-3.5 text-xs leading-6 text-slate-300">
             <p>
-              昨日综合密度：
-              <span className={`font-semibold ${yesterdayLifeDps.rank.tone}`}>
-                {yesterdayLifeDps.lifeDps} /10（{yesterdayLifeDps.rank.label}）
-              </span>
-              {" · "}娱乐积分 <span className="font-semibold text-coral">+{yesterdayLifeDps.joyPoints}</span>
+              成长实计 <span className="font-semibold text-aqua">{yesterdayReport.growthMinutes} 分钟</span> · 游玩抵消{" "}
+              <span className="font-semibold text-coral">{yesterdayReport.playMinutes} 分钟</span> · 娱乐积分{" "}
+              <span className="font-semibold text-coral">+{yesterdayLifeDps.joyPoints}</span>
               {yesterdayLifeDps.synergyActive && (
                 <span className="ml-1.5 rounded bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
                   ✦ 黄金平衡日
@@ -545,23 +789,11 @@ export function GameHall({
               <span className="font-semibold text-aqua">
                 {yesterdayReport.mvpSkill ? `${yesterdayReport.mvpSkill}（${yesterdayReport.mvpMinutes} 分钟）` : "昨日未记录成长"}
               </span>
-            </p>
-            <p>
-              暴击次数：<span className="font-semibold text-amber-300">{yesterdayReport.critCount} 次</span> · 自动游玩触发：
+              {" · "}自动游玩触发：
               <span className={`font-semibold ${yesterdayReport.idleTriggerCount === 0 ? "text-emerald-400" : "text-coral"}`}>
                 {yesterdayReport.idleTriggerCount} 次
               </span>
             </p>
-            {yesterdayReport.dailyNetSettlementMinutes !== null && (
-              <p>
-                每日净收支 1 倍结算：
-                <span className={`font-semibold tabular-nums ${yesterdayReport.dailyNetSettlementMinutes >= 0 ? "text-emerald-400" : "text-coral"}`}>
-                  {yesterdayReport.dailyNetSettlementMinutes >= 0 ? "+" : ""}
-                  {formatShortMinutes(yesterdayReport.dailyNetSettlementMinutes)} 分钟（
-                  {yesterdayReport.dailyNetSettlementMinutes >= 0 ? "净挣再赠 1 倍" : "净耗多扣 1 倍"}）
-                </span>
-              </p>
-            )}
           </div>
 
           {gameLedgerEvents.length > 0 && (

@@ -1,7 +1,7 @@
 import { parseISO } from "date-fns";
 import { calculateQuotaBalances } from "./calculations";
 import { addBusinessDays, differenceInBusinessCalendarDays, endOfBusinessDay, formatBusinessDate, startOfBusinessYear } from "./timezone";
-import type { ActivityRecord, EntertainmentSpend, GoalReward, Period, TimeInterestRatePeriod } from "./types";
+import type { ActivityRecord, EntertainmentSpend, GameLedgerEvent, GoalReward, Period, TimeInterestRatePeriod } from "./types";
 
 export type PeriodReview = {
   days: number;
@@ -44,6 +44,7 @@ export function buildPeriodReview(
   now = new Date(),
   dailyTarget = 75,
   interestRates: TimeInterestRatePeriod[] = [],
+  gameLedgerEvents: GameLedgerEvent[] = [],
 ): PeriodReview {
   const { start, end, days } = completedAnalyticsRange(period, now);
   const previousStart = addBusinessDays(start, -days);
@@ -86,14 +87,24 @@ export function buildPeriodReview(
   const previousPlay = previousSpends.reduce((sum, spend) => sum + Number(spend.minutes), 0);
 
   const openingEvents = [
-    ...records.filter(record => parseISO(record.created_at).getTime() < start.getTime()).map(record => ({ at: record.created_at, kind: "activity" as const, minutes: Number(record.earned_minutes) })),
+    ...records.filter(record => record.record_kind !== "neutral" && parseISO(record.created_at).getTime() < start.getTime()).map(record => ({ at: record.created_at, kind: "activity" as const, minutes: Number(record.earned_minutes) })),
     ...rewards.filter(reward => parseISO(reward.awarded_at).getTime() < start.getTime()).map(reward => ({ at: reward.awarded_at, kind: "reward" as const, minutes: Number(reward.earned_minutes) })),
     ...spends.filter(spend => parseISO(spend.created_at).getTime() < start.getTime()).map(spend => ({ at: spend.created_at, kind: "spend" as const, minutes: Number(spend.minutes) })),
+    ...gameLedgerEvents.filter(ev => parseISO(ev.created_at).getTime() < start.getTime()).map(ev => ({
+      at: ev.created_at,
+      kind: Number(ev.delta_minutes) >= 0 ? ("reward" as const) : ("spend" as const),
+      minutes: Math.abs(Number(ev.delta_minutes)),
+    })),
   ];
   const currentEvents = [
-    ...records.filter(record => parseISO(record.created_at).getTime() <= end.getTime()).map(record => ({ at: record.created_at, kind: "activity" as const, minutes: Number(record.earned_minutes) })),
+    ...records.filter(record => record.record_kind !== "neutral" && parseISO(record.created_at).getTime() <= end.getTime()).map(record => ({ at: record.created_at, kind: "activity" as const, minutes: Number(record.earned_minutes) })),
     ...rewards.filter(reward => parseISO(reward.awarded_at).getTime() <= end.getTime()).map(reward => ({ at: reward.awarded_at, kind: "reward" as const, minutes: Number(reward.earned_minutes) })),
     ...spends.filter(spend => parseISO(spend.created_at).getTime() <= end.getTime()).map(spend => ({ at: spend.created_at, kind: "spend" as const, minutes: Number(spend.minutes) })),
+    ...gameLedgerEvents.filter(ev => parseISO(ev.created_at).getTime() <= end.getTime()).map(ev => ({
+      at: ev.created_at,
+      kind: Number(ev.delta_minutes) >= 0 ? ("reward" as const) : ("spend" as const),
+      minutes: Math.abs(Number(ev.delta_minutes)),
+    })),
   ];
   const openingBalance = calculateQuotaBalances(openingEvents, interestRates, start);
   const currentBalance = calculateQuotaBalances(currentEvents, interestRates, end);
