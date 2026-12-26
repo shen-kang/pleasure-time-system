@@ -35,6 +35,7 @@ export type ActivityRecord = {
    is_crit?: boolean;
    flow_stage?: number;
    buff_applied?: string | null;
+   note?: string | null;
    created_at: string;
  };
  
@@ -49,6 +50,7 @@ export type EntertainmentSpend = {
    joy_points?: number | null;
    adjustment_percent?: number | null;
    duration_seconds?: number | null;
+   note?: string | null;
    created_at: string;
  };
 

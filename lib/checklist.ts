@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { differenceInBusinessCalendarDays, endOfBusinessDay, formatBusinessDate, parseBusinessDateKey, startOfBusinessDay } from "./timezone";
 
 export const CHECKLIST_CATEGORIES = [
   { key: "focus", label: "专注事项", placeholder: "添加一项专注任务（完成后自动赠送娱乐时间）" },
@@ -8,6 +9,97 @@ export const CHECKLIST_CATEGORIES = [
 ] as const;
 
 export const MAX_CHECKLIST_REWARD_MINUTES = 240;
+export const OVERDUE_DAILY_DECAY_FACTOR = 0.8;
+export const OVERDUE_MIN_REWARD_RATIO = 0.2;
+
+export type ChecklistDeadlineStatus = "none" | "on_track" | "due_today" | "overdue";
+
+export type ChecklistEffectiveReward = {
+  baseReward: number;
+  effectiveReward: number;
+  multiplier: number;
+  overdueDays: number;
+  remainingDays: number | null;
+  status: ChecklistDeadlineStatus;
+  deadlineDateKey: string | null;
+};
+
+export function normalizeChecklistDeadline(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string") throw new Error("截止日期格式不正确");
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return endOfBusinessDay(parseBusinessDateKey(trimmed)).toISOString();
+  }
+  const ts = Date.parse(trimmed);
+  if (!Number.isFinite(ts)) throw new Error("截止日期格式不正确");
+  return new Date(ts).toISOString();
+}
+
+/**
+ * Calculates the active bounty reward for a checklist task considering an optional deadline.
+ * - On time or no deadline: 100% reward
+ * - Each overdue Shanghai calendar day decays reward by 20% (0.8^days), floored at 20%
+ */
+export function calculateChecklistEffectiveReward(
+  baseRewardMinutes: number | null | undefined,
+  deadlineAt: string | null | undefined,
+  now: Date | number = Date.now(),
+): ChecklistEffectiveReward {
+  const baseReward = Number(Math.max(0, Number(baseRewardMinutes || 0)).toFixed(1));
+  if (!deadlineAt || !Number.isFinite(Date.parse(deadlineAt))) {
+    return {
+      baseReward,
+      effectiveReward: baseReward,
+      multiplier: 1,
+      overdueDays: 0,
+      remainingDays: null,
+      status: "none",
+      deadlineDateKey: null,
+    };
+  }
+  const deadlineDateKey = formatBusinessDate(deadlineAt, "date-key");
+  const todayStart = startOfBusinessDay(now);
+  const deadlineStart = startOfBusinessDay(deadlineAt);
+  const diffDays = differenceInBusinessCalendarDays(deadlineStart, todayStart);
+
+  if (diffDays > 0) {
+    return {
+      baseReward,
+      effectiveReward: baseReward,
+      multiplier: 1,
+      overdueDays: 0,
+      remainingDays: diffDays,
+      status: "on_track",
+      deadlineDateKey,
+    };
+  }
+  if (diffDays === 0) {
+    return {
+      baseReward,
+      effectiveReward: baseReward,
+      multiplier: 1,
+      overdueDays: 0,
+      remainingDays: 0,
+      status: "due_today",
+      deadlineDateKey,
+    };
+  }
+
+  const overdueDays = Math.abs(diffDays);
+  const multiplier = Math.max(OVERDUE_MIN_REWARD_RATIO, Math.pow(OVERDUE_DAILY_DECAY_FACTOR, overdueDays));
+  const effectiveReward = baseReward > 0 ? Math.max(1, Number((baseReward * multiplier).toFixed(1))) : 0;
+  return {
+    baseReward,
+    effectiveReward,
+    multiplier: Number(multiplier.toFixed(3)),
+    overdueDays,
+    remainingDays: -overdueDays,
+    status: "overdue",
+    deadlineDateKey,
+  };
+}
 
 export const DEFAULT_CHECKLIST_REWARD_MINUTES: Record<ChecklistCategory, number> = {
   focus: 15,
@@ -50,9 +142,11 @@ export type ChecklistItem = {
   updated_at: string;
   sort_order?: number | null;
   reward_minutes?: number | null;
+  deadline_at?: string | null;
 };
 export type ChecklistDraft = Pick<ChecklistItem, "category" | "title" | "next_step" | "notes"> & {
   reward_minutes?: number | null;
+  deadline_at?: string | null;
 };
 
 export function validateChecklistDraft(draft: ChecklistDraft): ChecklistDraft {
@@ -63,7 +157,8 @@ export function validateChecklistDraft(draft: ChecklistDraft): ChecklistDraft {
   if (!title || title.length > 200) throw new Error("事项名称需为 1–200 个字");
   if (next_step.length > 500 || notes.length > 2000) throw new Error("下一步最多 500 字，备注最多 2000 字");
   const reward_minutes = normalizeChecklistRewardMinutes(draft.reward_minutes ?? 0);
-  return { category: draft.category, title, next_step, notes, reward_minutes };
+  const deadline_at = normalizeChecklistDeadline(draft.deadline_at ?? null);
+  return { category: draft.category, title, next_step, notes, reward_minutes, deadline_at };
 }
 
 export function isChecklistItem(value: unknown): value is ChecklistItem {
@@ -76,6 +171,7 @@ export function isChecklistItem(value: unknown): value is ChecklistItem {
     || !date(row.created_at) || !date(row.updated_at)
     || !(row.sort_order == null || (Number.isSafeInteger(row.sort_order) && row.sort_order >= 0))
     || !(row.reward_minutes == null || (typeof row.reward_minutes === "number" && Number.isFinite(row.reward_minutes) && row.reward_minutes >= 0 && row.reward_minutes <= MAX_CHECKLIST_REWARD_MINUTES))
+    || !(row.deadline_at == null || date(row.deadline_at))
     || !(row.completed_at === null || date(row.completed_at))
     || !(row.deleted_at === null || date(row.deleted_at))) return false;
   try { validateChecklistDraft(row); return true; } catch { return false; }

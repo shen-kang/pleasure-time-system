@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock3,
   Gamepad2,
   Gift,
   ListChecks,
@@ -28,6 +29,7 @@ import { supabase } from "@/lib/supabase";
 import {
   CHECKLIST_CATEGORIES,
   CHECKLIST_REWARD_PRESETS,
+  calculateChecklistEffectiveReward,
   checklistGroups,
   checklistRewardEventKey,
   DEFAULT_CHECKLIST_REWARD_MINUTES,
@@ -39,7 +41,7 @@ import {
   type ChecklistDraft,
   type ChecklistItem,
 } from "@/lib/checklist";
-import { formatBusinessDate } from "@/lib/timezone";
+import { addBusinessDays, formatBusinessDate } from "@/lib/timezone";
 import type { TimerKind, UserCategory } from "@/lib/types";
 
 const icons = { focus: Target, micro: Zap, joy: Gamepad2, shopping: ShoppingBag };
@@ -59,11 +61,16 @@ function formatRewardMins(value: number) {
   return Number(value.toFixed(1)).toLocaleString("zh-CN", { maximumFractionDigits: 1 });
 }
 
+function deadlineOffsetDateKey(daysAhead: number): string {
+  return formatBusinessDate(addBusinessDays(new Date(), daysAhead), "date-key");
+}
+
 type Props = {
   userId: string;
   categories: UserCategory[];
   timerBusy: boolean;
   claimedEventKeys?: Set<string>;
+  requestedCategory?: ChecklistCategory | null;
   onStart: (kind: TimerKind, category: string | null) => Promise<boolean>;
   onItemsChange?: (items: ChecklistItem[]) => void;
   onCompleteItem?: (item: ChecklistItem) => Promise<void> | void;
@@ -74,6 +81,7 @@ export function LifeChecklist({
   categories,
   timerBusy,
   claimedEventKeys,
+  requestedCategory,
   onStart,
   onItemsChange,
   onCompleteItem,
@@ -83,6 +91,7 @@ export function LifeChecklist({
   const [title, setTitle] = useState("");
   const [rewardMinutes, setRewardMinutes] = useState<number>(DEFAULT_CHECKLIST_REWARD_MINUTES.focus);
   const [customRewardInput, setCustomRewardInput] = useState("");
+  const [deadlineDateInput, setDeadlineDateInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,10 +111,21 @@ export function LifeChecklist({
     onItemsChangeRef.current?.(items);
   }, [items]);
 
+  useEffect(() => {
+    if (requestedCategory) {
+      setCategory(requestedCategory);
+      setRewardMinutes(DEFAULT_CHECKLIST_REWARD_MINUTES[requestedCategory]);
+      setCustomRewardInput("");
+      setDeadlineDateInput("");
+      setTrashOpen(false);
+    }
+  }, [requestedCategory]);
+
   function selectCategory(next: ChecklistCategory) {
     setCategory(next);
     setRewardMinutes(DEFAULT_CHECKLIST_REWARD_MINUTES[next]);
     setCustomRewardInput("");
+    setDeadlineDateInput("");
     setTrashOpen(false);
     setNotice("");
     setSorting(false);
@@ -208,10 +228,12 @@ export function LifeChecklist({
       next_step: "",
       notes: "",
       reward_minutes: Number.isFinite(effectiveReward) ? effectiveReward : 0,
+      deadline_at: deadlineDateInput.trim() || null,
     });
     if (created) {
       setTitle("");
       setCustomRewardInput("");
+      setDeadlineDateInput("");
       setNotice("已添加");
       titleInput.current?.focus();
     }
@@ -222,10 +244,9 @@ export function LifeChecklist({
   const Icon = icons[category];
   const presets = CHECKLIST_REWARD_PRESETS[category];
   const pendingRewardMinutes = group.open.reduce((sum, row) => {
-    const mins = Number(row.reward_minutes || 0);
-    if (mins <= 0) return sum;
     if (claimedEventKeys?.has(checklistRewardEventKey(row.id))) return sum;
-    return sum + mins;
+    const eff = calculateChecklistEffectiveReward(row.reward_minutes, row.deadline_at);
+    return sum + eff.effectiveReward;
   }, 0);
 
   async function move(item: ChecklistItem, direction: -1 | 1) {
@@ -267,6 +288,7 @@ export function LifeChecklist({
 
   function row(item: ChecklistItem, deleted = false, index = -1) {
     const itemReward = Math.max(0, Number(item.reward_minutes || 0));
+    const effReward = calculateChecklistEffectiveReward(itemReward, item.deadline_at);
     const rewardClaimed = Boolean(claimedEventKeys?.has(checklistRewardEventKey(item.id)));
     const completed = Boolean(item.completed_at);
 
@@ -325,11 +347,35 @@ export function LifeChecklist({
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                   rewardClaimed
                     ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
-                    : "border-amber-400/40 bg-amber-400/15 text-amber-300"
+                    : effReward.status === "overdue"
+                      ? "border-coral/40 bg-coral/15 text-coral"
+                      : "border-amber-400/40 bg-amber-400/15 text-amber-300"
                 }`}
               >
                 {rewardClaimed ? <CheckCircle2 size={11} /> : <Gift size={11} />}
-                {rewardClaimed ? `已赠 +${formatRewardMins(itemReward)}m` : `+${formatRewardMins(itemReward)}m 娱乐`}
+                {rewardClaimed
+                  ? `已赠 +${formatRewardMins(itemReward)}m`
+                  : effReward.status === "overdue"
+                    ? `+${formatRewardMins(effReward.effectiveReward)}m（原${formatRewardMins(itemReward)}m·${Math.round(effReward.multiplier * 100)}%）`
+                    : `+${formatRewardMins(itemReward)}m 娱乐`}
+              </span>
+            )}
+            {!completed && !deleted && effReward.status !== "none" && (
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                  effReward.status === "overdue"
+                    ? "border-coral/45 bg-coral/15 text-coral"
+                    : effReward.status === "due_today"
+                      ? "border-amber-400/45 bg-amber-400/15 text-amber-300"
+                      : "border-sky-400/35 bg-sky-400/10 text-sky-300"
+                }`}
+              >
+                <Clock3 size={10} />
+                {effReward.status === "overdue"
+                  ? `已超期 ${effReward.overdueDays} 天`
+                  : effReward.status === "due_today"
+                    ? "今日截止"
+                    : `剩 ${effReward.remainingDays} 天`}
               </span>
             )}
           </div>
@@ -587,6 +633,47 @@ export function LifeChecklist({
                 <span className="text-[10px] text-slate-500">m</span>
               </div>
             </div>
+
+            {/* Optional Deadline Picker (Time-Limited Bounty) */}
+            {(category === "focus" || category === "micro") && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-400">
+                  <Clock3 size={12} className="text-sky-400" />限时悬赏：
+                </span>
+                {([
+                  { label: "不限时", value: "" },
+                  { label: "今日", value: deadlineOffsetDateKey(0) },
+                  { label: "3天内", value: deadlineOffsetDateKey(3) },
+                  { label: "7天内", value: deadlineOffsetDateKey(7) },
+                ]).map(opt => {
+                  const active = deadlineDateInput === opt.value;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      disabled={busy || sorting}
+                      onClick={() => setDeadlineDateInput(opt.value)}
+                      className={`rounded-lg border px-2 py-0.5 font-semibold transition ${
+                        active
+                          ? opt.value
+                            ? "border-sky-400/50 bg-sky-400/20 text-sky-300"
+                            : "border-aqua/40 bg-aqua/15 text-aqua"
+                          : "border-line/70 bg-elevated/60 text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                <input
+                  type="date"
+                  aria-label="自定义悬赏截止日期"
+                  value={deadlineDateInput}
+                  onChange={e => setDeadlineDateInput(e.target.value)}
+                  className="rounded-lg border border-line/70 bg-canvas/70 px-2 py-0.5 text-[11px] tabular-nums text-slate-200 outline-none focus:border-sky-400"
+                />
+              </div>
+            )}
           </form>
         )}
 
@@ -719,6 +806,7 @@ function ChecklistEditor({
     next_step: item.next_step,
     notes: item.notes,
     reward_minutes: Number(item.reward_minutes || 0),
+    deadline_at: item.deadline_at ? formatBusinessDate(item.deadline_at, "date-key") : "",
   });
   const presets = CHECKLIST_REWARD_PRESETS[draft.category];
 
@@ -779,6 +867,26 @@ function ChecklistEditor({
             </button>
           ))}
         </div>
+        <label className="block space-y-1.5 text-xs text-slate-400">
+          <span>限时截止日期（选填 · 超期后赏金每日 8 折衰减）</span>
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              className={inputClass}
+              value={draft.deadline_at || ""}
+              onChange={event => setDraft({ ...draft, deadline_at: event.target.value || null })}
+            />
+            {draft.deadline_at && (
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, deadline_at: null })}
+                className="h-10 shrink-0 rounded-xl border border-line bg-elevated px-3 text-xs font-semibold text-slate-300 hover:border-coral/40 hover:text-coral"
+              >
+                清除
+              </button>
+            )}
+          </div>
+        </label>
         <label className="block space-y-1.5 text-xs text-slate-400">
           <span>下一步（选填）</span>
           <input

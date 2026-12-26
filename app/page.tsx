@@ -5,7 +5,9 @@ import { ListChecks } from "lucide-react";
 import { LifeChecklist } from "@/components/life-checklist";
 import { GameHall, type GameHallTab } from "@/components/game-hall";
 import { TwoFactorSettings } from "@/components/two-factor-settings";
-import { checklistRestoreRows, checklistRewardEventKey, fetchChecklistItems, type ChecklistItem } from "@/lib/checklist";
+import { CircadianCoachPanel } from "@/components/circadian-coach-panel";
+import { calculateChecklistEffectiveReward, checklistRestoreRows, checklistRewardEventKey, fetchChecklistItems, type ChecklistCategory, type ChecklistItem } from "@/lib/checklist";
+import { buildAiCoachBrief, buildCircadianHeatmap, evaluateMonthlyBackupReminder } from "@/lib/insights";
 import { BarChart3, Bike, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Clock3, DatabaseBackup, Dices, Download, FileCheck2, Flame, Gamepad2, Gauge, Gift, Info, LogOut, Moon, Percent, Play, Plus, RefreshCw, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Sun, Trash2, TreePine, TrendingUp, Trophy, Undo2, Upload, Volume2, VolumeX, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -324,6 +326,9 @@ function goalRewardLabel(type: GoalRewardType) {
   return GOAL_DEFINITIONS.find(goal => goal.type === type)?.label || "目标奖励";
 }
 
+const lastBackupAtStorageKey = "pleasure-last-backup-at-v1";
+const dismissedBackupMonthStorageKey = "pleasure-dismissed-backup-month-v1";
+
 type HistoryItem = {
   id: string;
   kind: "activity" | "spend" | "neutral" | "reward";
@@ -343,6 +348,7 @@ type HistoryItem = {
   reward_type?: GoalRewardType;
   bonus_points?: number;
   reward_rate?: number | null;
+  note?: string | null;
 };
 
 type SettlementReveal = {
@@ -668,6 +674,11 @@ export default function Home() {
   const [gameHallTab, setGameHallTab] = useState<GameHallTab>("dps");
   const [gameBusyKey, setGameBusyKey] = useState<string | null>(null);
   const [yesterdayReportModalOpen, setYesterdayReportModalOpen] = useState(false);
+  const [checklistItems, setChecklistItems] = useState<ChecklistItem[]>([]);
+  const [requestedChecklistCat, setRequestedChecklistCat] = useState<ChecklistCategory | null>(null);
+  const [timerNote, setTimerNote] = useState("");
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
+  const [dismissedBackupMonth, setDismissedBackupMonth] = useState<string | null>(null);
   const goalClaimInFlight = useRef(false);
   const revealTimeoutRef = useRef<number | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
@@ -705,6 +716,8 @@ export default function Home() {
   useEffect(() => {
     setSoundEnabled(readLocal(soundStorageKey, true));
     setTheme(readLocal<ThemeMode>(themeStorageKey, "dark"));
+    setLastBackupAt(readLocal<string | null>(lastBackupAtStorageKey, null));
+    setDismissedBackupMonth(readLocal<string | null>(dismissedBackupMonthStorageKey, null));
     const storedGrowthPointsPerHour = Number(readLocal(growthPointsPerHourStorageKey, DEFAULT_ESTIMATED_GROWTH_POINTS_PER_HOUR));
     const validGrowthPointsPerHour = Number.isFinite(storedGrowthPointsPerHour) && storedGrowthPointsPerHour > 0 && storedGrowthPointsPerHour <= 100
       ? storedGrowthPointsPerHour
@@ -1542,6 +1555,45 @@ export default function Home() {
     [gameLedgerEvents, records, spends, timerNow],
   );
 
+  const circadianHeatmap = useMemo(
+    () => buildCircadianHeatmap({ records, spends, days: 30, now: new Date(timerNow) }),
+    [records, spends, timerNow],
+  );
+
+  const aiCoachBrief = useMemo(
+    () => buildAiCoachBrief({
+      records,
+      spends,
+      checklistItems,
+      categories,
+      gameLedgerEvents,
+      heatmap: circadianHeatmap,
+      days: 14,
+      now: new Date(timerNow),
+    }),
+    [categories, checklistItems, circadianHeatmap, gameLedgerEvents, records, spends, timerNow],
+  );
+
+  const monthlyBackupReminder = useMemo(
+    () => evaluateMonthlyBackupReminder({
+      lastBackupAt,
+      dismissedMonthKey: dismissedBackupMonth,
+      hasAnyRecords: records.length > 0 || spends.length > 0,
+      now: new Date(timerNow),
+    }),
+    [dismissedBackupMonth, lastBackupAt, records.length, spends.length, timerNow],
+  );
+
+  const openJoyChecklistItems = useMemo(
+    () => checklistItems.filter(item => item.category === "joy" && !item.completed_at && !item.deleted_at),
+    [checklistItems],
+  );
+
+  const highScoreJoyCategories = useMemo(
+    () => dpsRankings.joyLeaderboard.filter(row => row.avgDps >= 6.5).slice(0, 4),
+    [dpsRankings.joyLeaderboard],
+  );
+
   const reviewDayKey = formatBusinessDate(timerNow, "date-key");
   const periodReview = useMemo(
     () => buildPeriodReview(records, spends, goalRewards, period, new Date(timerNow), DAILY_TARGET, timeInterestRates, gameLedgerEvents),
@@ -1635,6 +1687,7 @@ export default function Home() {
       category: r.category, hours: r.hours, minutes: r.minutes,
       focus_score: r.focus_score, points: r.points, earned_minutes: r.earned_minutes,
       duration_seconds: r.duration_seconds,
+      note: r.note ?? null,
       reward_rate: r.entertainment_minutes_per_point
         ?? (Number(r.points) > 0 ? Number(r.earned_minutes) / Number(r.points) : null),
     }));
@@ -1643,6 +1696,7 @@ export default function Home() {
       category: s.category || undefined,
       amount: s.minutes, actual_minutes: actualSpendMinutes(s), duration_seconds: s.duration_seconds,
       enjoyment_score: s.enjoyment_score, joy_points: spendJoyPoints(s), adjustment_percent: s.adjustment_percent,
+      note: s.note ?? null,
     }));
     const rewards: HistoryItem[] = goalRewards.map(reward => ({
       id: reward.id + "-reward", kind: "reward" as const, created_at: reward.awarded_at,
@@ -1976,6 +2030,22 @@ export default function Home() {
       });
       if (error) throw error;
       const result = data as TimerSyncResult;
+      const cleanNote = timerNote.trim().slice(0, 200);
+      if (cleanNote && (kind === "activity" || kind === "entertainment")) {
+        const targetId = kind === "activity" ? result.record?.id : result.spend?.id;
+        if (targetId) {
+          const { error: noteError } = await supabase.rpc("set_record_note", {
+            p_kind: kind === "activity" ? "activity" : "spend",
+            p_record_id: targetId,
+            p_note: cleanNote,
+          });
+          if (!noteError) {
+            if (kind === "activity" && result.record) result.record = { ...result.record, note: cleanNote };
+            if (kind === "entertainment" && result.spend) result.spend = { ...result.spend, note: cleanNote };
+          }
+        }
+      }
+      setTimerNote("");
       const nextRecordsForCheck = result.record
         ? [result.record, ...records.filter(row => row.id !== result.record!.id)]
         : records;
@@ -2068,7 +2138,10 @@ export default function Home() {
   }
 
   async function handleChecklistItemCompleted(item: ChecklistItem) {
-    const rewardMins = Math.max(0, Number(item.reward_minutes || 0));
+    const baseReward = Math.max(0, Number(item.reward_minutes || 0));
+    if (baseReward <= 0) return;
+    const eff = calculateChecklistEffectiveReward(baseReward, item.deadline_at);
+    const rewardMins = eff.effectiveReward;
     if (rewardMins <= 0) return;
     const evKey = checklistRewardEventKey(item.id);
     if (claimedGameEventKeys.has(evKey)) return;
@@ -2076,12 +2149,19 @@ export default function Home() {
       showToast(`🎁 完成「${item.title}」（升级数据库后将自动入账 +${formatMinutes(rewardMins)} 分钟娱乐时间）`);
       return;
     }
+    const overdueTag = eff.overdueDays > 0 ? `（超期${eff.overdueDays}天·${Math.round(eff.multiplier * 100)}%）` : "";
     await claimGameLedgerReward(
       "checklist_reward",
       evKey,
-      `完成任务：${item.title}`,
+      `完成任务：${item.title}${overdueTag}`,
       rewardMins,
-      { checklist_item_id: item.id, category: item.category },
+      {
+        checklist_item_id: item.id,
+        category: item.category,
+        base_reward_minutes: baseReward,
+        overdue_days: eff.overdueDays,
+        multiplier: eff.multiplier,
+      },
     );
   }
 
@@ -2413,7 +2493,10 @@ export default function Home() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showToast(`已导出 ${backupRecordCount(backup)} 条记录`);
+      const backedUpAt = new Date().toISOString();
+      setLastBackupAt(backedUpAt);
+      writeLocal(lastBackupAtStorageKey, backedUpAt);
+      showToast(`已导出 ${backupRecordCount(backup)} 条记录，本月备份已完成`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "导出失败";
       setBackupError(message);
@@ -3096,8 +3179,19 @@ export default function Home() {
             <button aria-label={theme === "dark" ? "切换到白天模式" : "切换到黑夜模式"} title={theme === "dark" ? "白天模式" : "黑夜模式"} onClick={handleThemeToggle} className="icon-button">
               {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             </button>
-            <button aria-label="个人设置" title="个人设置" onClick={() => setShowCatModal(true)} className="icon-button">
+            <button
+              aria-label="个人设置"
+              title={monthlyBackupReminder.badgeActive ? "个人设置（本月建议导出一次 JSON 备份）" : "个人设置"}
+              onClick={() => {
+                if (monthlyBackupReminder.shouldRemind) setSettingsTab("data");
+                setShowCatModal(true);
+              }}
+              className="icon-button relative"
+            >
               <Settings size={16} />
+              {monthlyBackupReminder.badgeActive && (
+                <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-canvas" />
+              )}
             </button>
             <button aria-label="退出登录" title="退出登录" onClick={handleLogout} className="icon-button">
               <LogOut size={16} />
@@ -3321,12 +3415,31 @@ export default function Home() {
             {settingsTab === "data" && <>
               <TwoFactorSettings onToast={showToast} />
               <section>
-                <div className="flex items-center gap-2">
-                  <Download size={17} className="text-aqua" />
-                  <p className="text-sm font-semibold text-slate-300">导出完整备份</p>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Download size={17} className="text-aqua" />
+                    <p className="text-sm font-semibold text-slate-300">导出完整备份</p>
+                  </div>
+                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${monthlyBackupReminder.badgeActive ? "border-amber-400/40 bg-amber-400/15 text-amber-300" : "border-emerald-400/35 bg-emerald-400/10 text-emerald-300"}`}>
+                    {monthlyBackupReminder.badgeActive ? "本月待备份" : "本月已备份"}
+                  </span>
                 </div>
-                <p className="mt-2 text-xs leading-5 text-slate-500">包含成长、游玩、目标奖励、时间利率、项目和设置；正在进行的计时不会写入备份。</p>
-                <button disabled={backupBusy !== null} onClick={() => void exportDataBackup()} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-aqua text-sm font-bold text-ink transition hover:brightness-105 disabled:opacity-50"><Download size={17} />{backupBusy === "export" ? "正在导出" : "下载 JSON 备份"}</button>
+                <p className="mt-2 text-xs leading-5 text-slate-500">{monthlyBackupReminder.message}</p>
+                <div className="mt-3 flex gap-2">
+                  <button disabled={backupBusy !== null} onClick={() => void exportDataBackup()} className="flex h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-aqua text-sm font-bold text-ink transition hover:brightness-105 disabled:opacity-50"><Download size={16} />{backupBusy === "export" ? "正在导出" : "下载 JSON 备份"}</button>
+                  {monthlyBackupReminder.shouldRemind && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDismissedBackupMonth(monthlyBackupReminder.currentMonthKey);
+                        writeLocal(dismissedBackupMonthStorageKey, monthlyBackupReminder.currentMonthKey);
+                      }}
+                      className="h-11 shrink-0 rounded-lg border border-line bg-elevated px-3 text-xs font-semibold text-slate-400 hover:text-slate-200"
+                    >
+                      本月稍后
+                    </button>
+                  )}
+                </div>
               </section>
 
               <section className="mt-5 border-t border-line pt-4">
@@ -3839,6 +3952,15 @@ export default function Home() {
                           <Metric label="积分" value={timerPreview.points.toFixed(1)} />
                           <Metric compact label="奖池(分钟)" value={formatRewardRange(timerPreview.earnedMinimum, timerPreview.earnedMaximum)} />
                         </div>
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={timerNote}
+                          onChange={e => setTimerNote(e.target.value)}
+                          placeholder="一句话复盘备注（选填，如：进入心流/完成复盘）"
+                          aria-label="本次成长一句话复盘备注"
+                          className="h-8 w-full rounded-lg border border-line/80 bg-canvas/70 px-3 text-xs text-slate-200 outline-none placeholder:text-slate-500 focus:border-aqua"
+                        />
                         <button disabled={timerAction !== null} onClick={finishActivityTimer} className="primary-button">
                           <Gift size={18} />{timerAction === "finishing" ? "正在开奖..." : "开奖"}
                         </button>
@@ -3895,10 +4017,69 @@ export default function Home() {
                             <Metric compact label="奖惩" value={formatSignedPercent(entertainmentTimerPreview.adjustmentPercent)} />
                             <Metric compact label="抵消" value={formatMinutes(entertainmentTimerPreview.chargedMinutes)} />
                           </div>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={timerNote}
+                            onChange={e => setTimerNote(e.target.value)}
+                            placeholder="一句话体验备注（选填，如：超解压/熬夜刷屏后悔）"
+                            aria-label="本次游玩一句话体验备注"
+                            className="h-8 w-full rounded-lg border border-line/80 bg-canvas/70 px-3 text-xs text-slate-200 outline-none placeholder:text-slate-500 focus:border-coral/70"
+                          />
                           <button disabled={timerAction !== null} onClick={finishEntertainmentTimer} className="flex h-[2.65rem] w-full items-center justify-center gap-2 rounded-xl border border-coral/40 bg-coral font-bold text-white transition hover:bg-[#ff8978] active:scale-[0.985] disabled:cursor-wait disabled:opacity-60"><CircleStop size={17} />{timerAction === "finishing" ? "正在买单..." : "买单"}</button>
                         </div>
                       ) : (
                         <>
+                          {/* High-Score Joy Menu Feedback Loop */}
+                          <div className="rounded-xl border border-emerald-400/25 bg-emerald-400/[0.06] px-3 py-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
+                                <Sparkles size={12} />高分快乐优先菜单
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRequestedChecklistCat("joy");
+                                  if (window.innerWidth < 1024) navigateToView("checklist");
+                                }}
+                                className="text-[11px] font-semibold text-aqua hover:underline"
+                              >
+                                {openJoyChecklistItems.length > 0 ? `管理快乐清单 (${openJoyChecklistItems.length})` : "+ 去记 8 分爽事"}
+                              </button>
+                            </div>
+                            {openJoyChecklistItems.length > 0 || highScoreJoyCategories.length > 0 ? (
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {openJoyChecklistItems.slice(0, 4).map(item => (
+                                  <button
+                                    key={`joy-item-${item.id}`}
+                                    type="button"
+                                    disabled={activeTimer !== null || timerAction !== null}
+                                    onClick={() => void startTimer("entertainment", item.title.slice(0, 20))}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-400/15 px-2 py-1 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-400 hover:text-ink disabled:opacity-40"
+                                  >
+                                    <Play size={10} fill="currentColor" />{item.title}
+                                  </button>
+                                ))}
+                                {highScoreJoyCategories.map(row => (
+                                  <button
+                                    key={`joy-top-${row.name}`}
+                                    type="button"
+                                    disabled={activeTimer !== null || timerAction !== null}
+                                    onClick={() => void startTimer("entertainment", row.name)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-aqua/30 bg-canvas/60 px-2 py-1 text-xs font-semibold text-slate-200 transition hover:border-aqua hover:text-aqua disabled:opacity-40"
+                                  >
+                                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: row.color }} />
+                                    {row.name}
+                                    <span className="text-[10px] tabular-nums text-emerald-300">{row.avgDps}分</span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="mt-1 text-[11px] text-slate-400">
+                                记下 3 件能带来 7–10 分快乐的活动，放松时一键点选，少顺手刷 4 分推荐流。
+                              </p>
+                            )}
+                          </div>
                           <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="开始游玩时间">
                             {displayEntertainmentCategories.map(category => (
                               <button
@@ -4006,6 +4187,8 @@ export default function Home() {
                   categories={growthCategories}
                   timerBusy={Boolean(activeTimer || timerAction || saving)}
                   claimedEventKeys={claimedGameEventKeys}
+                  requestedCategory={requestedChecklistCat}
+                  onItemsChange={setChecklistItems}
                   onCompleteItem={item => handleChecklistItemCompleted(item)}
                   onStart={async (kind, category) => {
                     const started = Boolean(await startTimer(kind, category, false));
@@ -4297,6 +4480,11 @@ export default function Home() {
             {activeSection === "data" && (
               <div className="mx-auto w-full max-w-[1400px]">
                 <Panel id="data-section" className="scroll-mt-24" title="数据洞察看板" icon={<BarChart3 size={20} />}>
+                  <CircadianCoachPanel
+                    heatmap={circadianHeatmap}
+                    coach={aiCoachBrief}
+                    onToast={showToast}
+                  />
                   <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-elevated p-1">
                     {(["week", "month", "year"] as Period[]).map(p => (
                       <button key={p} onClick={() => setPeriod(p)} className={`h-10 rounded-lg text-sm font-semibold transition ${period === p ? "bg-aqua text-ink shadow-sm" : "text-slate-400 hover:text-slate-100"}`}>{p === "week" ? "近7日" : p === "month" ? "近30日" : "本年"}</button>
@@ -4817,19 +5005,26 @@ function TimelineRecordDetails({
 }) {
   return (
     <div className="mb-2 ml-[4.9rem] flex items-start justify-between gap-3 rounded-lg border border-line/70 bg-canvas/45 p-3 text-xs leading-5 text-slate-300 sm:ml-[5.4rem]">
-      {item.kind === "activity" ? (
-        <p>成长效率 {formatMinutes(Number(item.focus_score || 0))} · {Number(item.points || 0).toFixed(1)} 积分 · 幸运指数 {formatLuckIndex(Number(item.reward_rate || 0), rewardRateMin, rewardRateMax)} · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)}分钟</span></p>
-      ) : item.kind === "neutral" ? (
-        <p className="font-semibold text-indigo-300">中性计时 · 余额不变</p>
-      ) : item.kind === "spend" ? (
-        item.enjoyment_score !== null && item.enjoyment_score !== undefined ? (
-          <p>{item.category ? `${item.category} · ` : ""}体验 {formatMinutes(Number(item.enjoyment_score))} · +{formatMinutes(Number(item.joy_points || 0))} 娱乐分 · 奖惩 {formatSignedPercent(Number(item.adjustment_percent || 0))} · <span className="font-semibold text-coral">抵消 {formatMinutes(item.amount || 0)}分钟</span></p>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        {item.kind === "activity" ? (
+          <p>成长效率 {formatMinutes(Number(item.focus_score || 0))} · {Number(item.points || 0).toFixed(1)} 积分 · 幸运指数 {formatLuckIndex(Number(item.reward_rate || 0), rewardRateMin, rewardRateMax)} · <span className="font-semibold text-aqua">+{formatMinutes(item.earned_minutes || 0)}分钟</span></p>
+        ) : item.kind === "neutral" ? (
+          <p className="font-semibold text-indigo-300">中性计时 · 余额不变</p>
+        ) : item.kind === "spend" ? (
+          item.enjoyment_score !== null && item.enjoyment_score !== undefined ? (
+            <p>{item.category ? `${item.category} · ` : ""}体验 {formatMinutes(Number(item.enjoyment_score))} · +{formatMinutes(Number(item.joy_points || 0))} 娱乐分 · 奖惩 {formatSignedPercent(Number(item.adjustment_percent || 0))} · <span className="font-semibold text-coral">抵消 {formatMinutes(item.amount || 0)}分钟</span></p>
+          ) : (
+            <p><span className="font-semibold text-coral">余额扣除 {formatMinutes(item.amount || 0)}分钟</span></p>
+          )
         ) : (
-          <p><span className="font-semibold text-coral">余额扣除 {formatMinutes(item.amount || 0)}分钟</span></p>
-        )
-      ) : (
-        <p>奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)}积分</span> · 幸运指数 <span className="font-semibold text-slate-100">{formatLuckIndex(Number(item.reward_rate || 0), rewardRateMin, rewardRateMax)}</span> · 时间余额 <span className="font-semibold text-amber-300">+{formatMinutes(item.amount || 0)}分钟</span></p>
-      )}
+          <p>奖励 <span className="font-semibold text-emerald-400">+{formatMinutes(item.bonus_points || 0)}积分</span> · 幸运指数 <span className="font-semibold text-slate-100">{formatLuckIndex(Number(item.reward_rate || 0), rewardRateMin, rewardRateMax)}</span> · 时间余额 <span className="font-semibold text-amber-300">+{formatMinutes(item.amount || 0)}分钟</span></p>
+        )}
+        {item.note && (
+          <p className="rounded-md border border-line/60 bg-elevated/55 px-2.5 py-1.5 text-[11px] text-slate-300">
+            📝 {item.note}
+          </p>
+        )}
+      </div>
       {item.kind !== "reward" && (
         <button disabled={deletingId !== null} aria-label="删除记录" onClick={() => onDelete(item)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-coral/10 hover:text-coral disabled:cursor-wait disabled:opacity-50">
           <Trash2 className={deletingId === item.id ? "animate-pulse" : ""} size={15} />
